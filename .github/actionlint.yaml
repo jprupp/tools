@@ -1,0 +1,7 @@
+# GitHub's runner image ubuntu-26.04 is newer than the list of runner labels
+# that actionlint knows (1.7.12, the latest release, has none for 26.04), and
+# actionlint refuses a label it does not know. The label is declared here
+# until a release of actionlint knows it; then this file can go.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
