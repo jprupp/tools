@@ -35,7 +35,9 @@ docs    builds the documentation in a work folder of its own,
         .stack-work-docs, in about 15 seconds. `stack haddock` in the
         usual folder compiles the whole library again, and so does the
         next `stack build` after it. Then it checks the documentation, and
-        fails when the check finds something: see `check_docs`.
+        fails when the check finds something: see `check_docs`. A package
+        with problems from before lists them in known-doc-problems.txt, and
+        the check then fails only on a new one: see `report_against_known`.
 
 Never time the code with this build: a benchmark needs optimisation.
 
@@ -82,6 +84,12 @@ TEST_SUITE = "spec"
 
 # The file of the settings of a package, at the root of its repository
 SETTINGS_FILE = "haskell-dev.toml"
+
+# The problems of the documentation check that a package has already, at
+# the root of its repository, one a line as the check prints them. The check
+# then fails only on a problem that the file does not list. The file is
+# optional.
+KNOWN_DOCS_FILE = "known-doc-problems.txt"
 
 # The settings, each a list of patterns for the names of modules, where *
 # stands for any text: "Haskoin.Block" is that one module, "*.Regtest.*"
@@ -270,11 +278,64 @@ def check_docs(printed, generated):
         + bare_slashes(sources)
     )
     print()
+    known = read_known_problems()
+    if known is not None:
+        return report_against_known(problems, known)
     if not problems:
         print("Documentation check: nothing to report.")
         return 0
     print("Documentation check: %d to fix." % len(problems))
     for problem in problems:
+        print("  " + problem)
+    return 1
+
+
+def read_known_problems():
+    """The problems that the file of known problems lists, or None when the package has no such file"""
+    try:
+        with open(KNOWN_DOCS_FILE) as known:
+            lines = [line.strip() for line in known]
+    except FileNotFoundError:
+        return None
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def without_line_number(problem):
+    """A problem without the number of its line, which any edit above it moves"""
+    return re.sub(r"^(\S+?):\d+: ", r"\1: ", problem)
+
+
+def report_against_known(problems, known):
+    """Report the problems that the file of known problems does not list, and give 1 if there is one.
+
+    Two problems are the same when they differ only by their line number.
+    A problem that the file lists twice may be found twice. A known
+    problem that is gone is reported too, so that the file loses it, but
+    it fails nothing.
+    """
+    allowed = collections.Counter(without_line_number(problem) for problem in known)
+    found = collections.Counter(without_line_number(problem) for problem in problems)
+    # Counter subtraction keeps the counts above zero only
+    new, gone = found - allowed, allowed - found
+    count = sum(new.values())
+    print(
+        "Documentation check: %d problems, %d of them listed in %s."
+        % (len(problems), len(problems) - count, KNOWN_DOCS_FILE)
+    )
+    if gone:
+        print("%d listed problems are gone. Take them out of %s:" % (sum(gone.values()), KNOWN_DOCS_FILE))
+        for problem in sorted(gone.elements()):
+            print("  " + problem)
+    if not count:
+        return 0
+    # A problem found more times than the file lists it is shown on each of
+    # its lines, since any one of them may be the new one
+    shown = [problem for problem in problems if new[without_line_number(problem)]]
+    if len(shown) == count:
+        print("%d to fix:" % count)
+    else:
+        print("%d to fix, among these %d lines:" % (count, len(shown)))
+    for problem in shown:
         print("  " + problem)
     return 1
 

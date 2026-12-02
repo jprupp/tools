@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Fail if a change adds a line that is too long.
+
+    check-long-lines BASE [LIMIT [PATTERN ...]]
+
+The lines that the commit checked out adds to BASE, a commit, in the files
+that fit the patterns (git pathspecs, by default *.hs *.yaml *.cabal *.md),
+must be shorter than LIMIT characters (120 by default). Only added lines
+count: a package with long lines from before can take the check, and lose
+those lines over time. Two kinds of line are left out, since they cannot be
+split:
+
+* a line that holds a URL, which a tool reads only on one line;
+* a row of a Markdown table, a format with no way to continue a line.
+
+Every other line can be split, a long string or a hexadecimal constant too.
+Inside GitHub Actions each long line is an error annotation on its file.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+DEFAULT_LIMIT = 120
+DEFAULT_PATTERNS = ["*.hs", "*.yaml", "*.cabal", "*.md"]
+
+# The header of a hunk of a diff, with the first line of its new side
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        sys.exit(__doc__.strip())
+    base = sys.argv[1]
+    limit = int(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_LIMIT
+    patterns = sys.argv[3:] or DEFAULT_PATTERNS
+    long_lines = [
+        (path, number, text) for path, number, text in added_lines(base, patterns) if too_long(path, text, limit)
+    ]
+    for path, number, text in long_lines:
+        report(path, number, "a line of %d characters, where %d at most are allowed" % (len(text), limit - 1))
+    if long_lines:
+        sys.exit("check-long-lines: %d added lines of %d characters or more" % (len(long_lines), limit))
+
+
+def added_lines(base, patterns):
+    """Each line that HEAD adds to the commit base, with its file and its number there"""
+    diff = subprocess.run(
+        ["git", "diff", "--no-color", "--no-ext-diff", "--find-renames", "--unified=0", base, "HEAD", "--", *patterns],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ).stdout
+    # The lines of a file between its "diff --git" line and its first hunk
+    # are its header, where "+++ b/path" names it. Elsewhere such a line is
+    # an added line that starts with "++ ".
+    path, number, header = None, 0, False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path, header = None, True
+        elif header and line.startswith("+++ "):
+            # "+++ /dev/null" for a file that the change removes
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            header = False
+            number = int(HUNK.match(line).group(1))
+        elif not header and line.startswith("+") and path:
+            yield path, number, line[1:]
+            number += 1
+
+
+def too_long(path, text, limit):
+    """Whether a line is too long and can be split"""
+    if len(text) < limit or "://" in text:
+        return False
+    return not (path.endswith(".md") and text.lstrip().startswith("|"))
+
+
+def report(path, number, message):
+    if os.environ.get("GITHUB_ACTIONS"):
+        print("::error file=%s,line=%d::%s" % (path, number, message))
+    else:
+        print("%s:%d: %s" % (path, number, message))
+
+
+if __name__ == "__main__":
+    main()

@@ -21,10 +21,10 @@ jobs:
       - name: shellcheck
         run: shellcheck haskell-release haskell-format check-stack-paths
 
-      # haskell-dev is Python: no package runs it in its CI, so at least
-      # make sure that it parses
+      # The Python scripts: a package runs them in its CI only when it asks
+      # for the checks, so at least make sure that they parse
       - name: Python syntax
-        run: python3 -m py_compile haskell-dev
+        run: python3 -m py_compile haskell-dev check-long-lines
 
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
