@@ -127,6 +127,18 @@ jobs:
           stack-version: latest
           stack-no-global: true
 
+      # The cache is kept per release of the OS: Stack configures the GHC it
+      # installs for the tools it finds, and a GHC set up on Ubuntu 24.04 asks
+      # gcc for ld.gold (-fuse-ld=gold in its settings), which 26.04 does not
+      # install. Every C link test then fails, and Cabal reports the C
+      # libraries of the package as missing.
+      - name: Name the OS release
+        id: os
+        run: |
+          . /etc/os-release
+          echo "OS release $ID-$VERSION_ID"
+          echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+
       - name: Cache Stack
         id: cache
         uses: actions/cache@v4
@@ -134,8 +146,9 @@ jobs:
           path: |
             ~/.stack
             .stack-work
-          key: stack-os-${{ runner.os }}-${{ hashFiles('stack.yaml', 'stack.yaml.lock', '**/package.yaml') }}
-          restore-keys: stack-os-${{ runner.os }}-
+          key: "stack-os-${{ runner.os }}-${{ steps.os.outputs.release }}-\
+            ${{ hashFiles('stack.yaml', 'stack.yaml.lock', '**/package.yaml') }}"
+          restore-keys: stack-os-${{ runner.os }}-${{ steps.os.outputs.release }}-
 
       # A cache of another stack.yaml.lock can hold packages built from git
       # at another commit, under the names of the new ones (drop-git-deps)

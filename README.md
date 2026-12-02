@@ -227,7 +227,10 @@ that Ubuntu packages, with `--no-nix`, and with `--nix`, so that GHC and the
 C libraries come from nixpkgs. Both jobs build the Haddock documentation, so
 broken markup fails CI, and both run `check-stack-paths` first. A cache
 restored from another `stack.yaml.lock` loses its packages from git first
-(`drop-git-deps`).
+(`drop-git-deps`). The cache of the build with the OS libraries is kept per
+release of Ubuntu: the GHC that Stack installs is set up for the linker it
+finds, and one set up on 24.04 asks for `ld.gold`, which 26.04 does not
+install, so that Cabal then reports every C library as missing.
 
 | Input | Default | What it is |
 | --- | --- | --- |
