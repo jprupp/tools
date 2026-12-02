@@ -35,7 +35,9 @@ in `app`, and the tests in one [hspec](https://hspec.github.io/) suite named
 The loop of work on the code: build, test, and check the documentation, each
 much faster than the plain Stack command. It is for the time between two
 commits. It changes nothing in what is released: `stack build`, `stack test`
-and `stack bench` still build with optimisation, and CI does not use it.
+and `stack bench` still build with optimisation, and CI builds and tests
+with them. CI runs only the documentation check of `haskell-dev`, for a
+package that asks for it (`docs-check`).
 
 ```sh
 haskell-dev build                   # build the package and its tests
@@ -83,6 +85,24 @@ nothing of:
   as in `(t'Name')`: the page shows the letter;
 - a path written with plain slashes, as `m/44'/0'`: the page shows the text
   between two slashes in italics. A slash is written `\/` in a comment.
+
+**Known problems.** A package that has problems from before can list them in
+`known-doc-problems.txt`, at the root of its repository, one a line as the
+check prints them. Lines that start with `#` are comments. The check then
+fails only on a problem that the file does not list, and says which listed
+problems are gone, so that the file loses them as they are fixed. Two
+problems are the same when only their line number differs, since an edit
+above a line moves it. To write the file, keep the lines that the check
+prints after `Documentation check:` while there is no such file, without
+their indentation:
+
+```sh
+haskell-dev docs | sed -n '/^Documentation check/,$p' | tail -n +2 \
+  | sed 's/^  //' > known-doc-problems.txt
+```
+
+Without the file, the check fails on any problem, as a package without old
+problems wants.
 
 **Settings.** What sets a package apart is in `haskell-dev.toml`, at the root
 of its repository. The file is optional, and so is each setting. Each is a
@@ -148,6 +168,18 @@ Formats every Haskell file that git tracks with
 [ormolu](https://github.com/tweag/ormolu), in place. Arguments go to ormolu:
 `haskell-format --mode check` checks without changing anything.
 
+### `check-long-lines`
+
+Fails if the commit checked out adds a line that is too long to a commit
+given as the base: `check-long-lines origin/master`, or
+`check-long-lines BASE 100 '*.hs'` for another limit and other files. By
+default the limit is 120 characters, which a line must stay under, in
+`*.hs`, `*.yaml`, `*.cabal` and `*.md`. Only the lines that the change adds
+count, so a package with long lines from before can take the check. A line
+with a URL, or a row of a Markdown table, is left out: neither can be
+split. Inside GitHub Actions each long line is an error annotation on its
+file.
+
 ### `check-stack-paths`
 
 Fails if `stack.yaml` names a package by a path outside the repository, such
@@ -203,10 +235,26 @@ restored from another `stack.yaml.lock` loses its packages from git first
 | `bench` | `false` | Compile the benchmarks too, without running them |
 | `env` | none | Environment of the build and the tests, one `NAME=value` a line |
 | `timeout-minutes` | `120` | Longest run of each job |
+| `line-length` | `0` | Fail on an added line of this many characters or more (`check-long-lines`); `0`: no check |
+| `docs-check` | `false` | Run the documentation check of `haskell-dev` in the job with the OS libraries |
+
+The two checks are for a package that keeps those rules. `line-length` runs
+as a job of its own, `No long line added`, which compares a pull request
+with its base and a push with the commit before it; a push that makes a
+branch has nothing to compare with and passes. `docs-check` fails on a
+problem that `known-doc-problems.txt` does not list. It builds the library
+once more, in the work folder of the documentation, which takes some
+minutes.
+
+The workflow asks for a token that can only read the repository. The
+actions of other parties than GitHub are pinned by commit, with their tag
+in a comment: a tag can be moved to other code, a commit cannot. Move a pin
+by hand to take a new release of such an action.
 
 A package that needs more, such as tests against nodes in containers, adds
 jobs of its own next to the call. Its checks are named `stack / Stack with
-OS libraries` and `stack / Stack with Nix`.
+OS libraries`, `stack / Stack with Nix` and, with `line-length`,
+`stack / No long line added`.
 
 A change here reaches every package at its next run, since they call the
 workflow at `master`: run a package's CI by hand (`workflow_dispatch`) after
