@@ -76,11 +76,15 @@ names of the dependencies, whose documentation is not built here, and a
 warning about a comment of the package is lost among them. The check keeps
 only the warnings about the package: a name that is out of scope or
 ambiguous, a link to a name that its module does not export, a module that
-is exported without documentation. It adds three mistakes that Haddock says
+is exported without documentation. A name of a module of a dependency is
+left out even when its module name starts as one of the package's, as when
+the package re-exports a module of a dependency and Haddock warns about the
+links in its comments. It adds three mistakes that Haddock says
 nothing of:
 
 - a link that leads nowhere, such as a word in double quotes that is not the
-  name of a module;
+  name of a module of the package or of one of its dependencies (Stack lists
+  the dependencies and `ghc-pkg` their modules);
 - `t'Name'` or `v'Name'` written right after a character that is no space,
   as in `(t'Name')`: the page shows the letter;
 - a path written with plain slashes, as `m/44'/0'`: the page shows the text

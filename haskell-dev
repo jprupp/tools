@@ -274,7 +274,7 @@ def check_docs(printed, generated):
     sources = source_files()
     problems = (
         haddock_warnings(printed, set(sources), generated)
-        + broken_links(pages_of(sources), imported_modules(sources))
+        + broken_links(pages_of(sources), imported_modules(sources) | dependency_modules(set(sources)))
         + bare_slashes(sources)
     )
     print()
@@ -395,9 +395,16 @@ def names_listed_after(printed, at):
 def is_name_of(name, modules):
     """Whether a name written with its module, as Haskoin.Block.Block, is of one of these modules.
 
-    The name is not cut at its last dot: an operator can have a dot too.
+    The module is every word with a capital before the last dot that
+    follows such a word: the name is not cut at its last dot, since an
+    operator can have a dot too. It must be one of these modules exactly. A
+    test of the start alone took Haskoin.Store.WebCommon.GetTxs for a name
+    of the module Haskoin.Store, when it is of a module of a dependency
+    whose name starts the same: a package that re-exports a module of a
+    dependency gets such warnings about the comments of that dependency.
     """
-    return any(name.startswith(module + ".") for module in modules)
+    qualified = re.match(r"((?:[A-Z][\w']*\.)+).", name)
+    return bool(qualified) and qualified.group(1)[:-1] in modules
 
 
 class CommentLinks(html.parser.HTMLParser):
@@ -472,13 +479,50 @@ def imported_modules(sources):
     return modules
 
 
+def dependency_modules(own):
+    """The modules that the dependencies of the package expose, apart from the modules of `own`.
+
+    Stack lists the dependencies, and ghc-pkg the modules of each package
+    of its databases: those of the work folder of the documentation, where
+    a dependency that is no package of the snapshot, as one from git, is
+    built. ghc-pkg prints the modules separated by spaces or commas, over
+    several lines.
+    """
+    stack = ["stack", "--work-dir", DOCS_WORK_DIR]
+    listed = subprocess.check_output(stack + ["ls", "dependencies"], text=True)
+    dependencies = {line.split()[0] for line in listed.splitlines() if line.strip()}
+    fields = subprocess.check_output(
+        stack + ["exec", "--", "ghc-pkg", "field", "*", "name,exposed-modules"], text=True
+    )
+    return modules_of_packages(fields, dependencies) - own
+
+
+def modules_of_packages(fields, packages):
+    """The exposed modules of these packages, in what `ghc-pkg field '*' name,exposed-modules` prints"""
+    modules, package, field = set(), None, None
+    for line in fields.splitlines():
+        start = re.match(r"([\w-]+):\s*(.*)", line)
+        if start:
+            field, rest = start.groups()
+            if field == "name":
+                package, rest = rest.strip(), ""
+        else:
+            rest = line
+        if field == "exposed-modules" and package in packages:
+            modules.update(word for word in re.split(r"[\s,]+", rest) if word)
+    return modules
+
+
 def broken_links(pages, known):
     """The links of the comments that lead nowhere, and the letters of a namespace left in the text.
 
-    `known` holds the modules that the sources import. A link to a module
-    of a dependency leads nowhere here, where the documentation of the
-    dependencies is not built, and leads to its page on Hackage. It is
-    taken as right when a source imports that module.
+    `known` holds the modules that the sources import, and those that the
+    dependencies expose. A link to a module of a dependency leads nowhere
+    here, where the documentation of the dependencies is not built, but it
+    is right: it leads to the page of that module where the documentation
+    of the packages is built together, as on Hackage. A source need not
+    import the module, as when a comment names the module of a dependency
+    that the package talks to.
     """
     problems = []
     for name, page in sorted(pages.items()):
