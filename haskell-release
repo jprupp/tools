@@ -141,7 +141,9 @@ docs="$work/upload/$docs_name.tar.gz"
 mkdir -p "$work/upload"
 # ustar is the tar format that Hackage takes
 tar --format=ustar -czf "$docs" -C "$work" "$docs_name"
-if tar -tzf "$docs" | grep -q ':'; then
+# grep reads a process substitution, not a pipe: under pipefail, grep -q
+# leaving early can make tar fail on its closed output (SC2337)
+if grep -q ':' < <(tar -tzf "$docs"); then
   die "the documentation archive still has a colon in a file name"
 fi
 
