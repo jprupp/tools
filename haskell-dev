@@ -5,6 +5,7 @@
     haskell-dev test               build, then run every test
     haskell-dev test Psbt Block    run the specs whose module name has a word
     haskell-dev test --match "/Haskoin.Block/asert/"
+    haskell-dev test --release     the same on the build that is released
     haskell-dev docs               build the Haddock documentation
 
 It works on the package of the git repository of the current directory, so
@@ -30,6 +31,14 @@ test    runs the test binary as several processes at once, each on its
         share of the specs. One process runs one test at a time, and takes
         about 30 seconds for all of them. Eight processes take 5 to 10.
         Each process gets a temporary folder of its own.
+
+        With --release the tests are those of the released code: the
+        build of `stack test`, with optimisation, in a work folder of its
+        own, .stack-work-release, so that the development build stays
+        valid. It is slower to build and its tests are the ones to trust
+        before a release or a deployment: a fault can show with
+        optimisation only, as a value kept alive that the other build
+        frees. The processes and their shares are the same.
 
 docs    builds the documentation in a work folder of its own,
         .stack-work-docs, in about 15 seconds. `stack haddock` in the
@@ -75,6 +84,11 @@ FAST_BUILD = ["--fast", "--ghc-options=-j%d" % min(MOST_JOBS, os.cpu_count() or 
 # The work folder of the documentation, apart from the one of the builds
 DOCS_WORK_DIR = ".stack-work-docs"
 
+# The work folder of the development build, which is the one of stack, and
+# that of the build that is released, for `test --release`
+WORK_DIR = ".stack-work"
+RELEASE_WORK_DIR = ".stack-work-release"
+
 # The folders of the modules whose comments are checked: the library and
 # the programs. A package without one of them is fine.
 SOURCE_DIRS = ("src", "app")
@@ -113,8 +127,10 @@ Settings = collections.namedtuple("Settings", sorted(SETTINGS.values()))
 GENERATED_NAME = "Rep_"
 
 # How long each share of the specs took last time, kept to start the
-# longest ones first. It sits in the work folder, which git ignores.
-TIMES_FILE = os.path.join(".stack-work", "dev-test-times.json")
+# longest ones first. It sits in the work folder of its build, which git
+# ignores: the two builds do not take the same time.
+TIMES_NAME = "dev-test-times.json"
+TIMES_FILE = os.path.join(WORK_DIR, TIMES_NAME)
 
 # A line of the listing that is a test: it ends with its result
 TEST_LINE = re.compile(r"\[.\](?: \(\d+ms\))?$")
@@ -132,14 +148,16 @@ def main():
         sys.exit(build())
     if args.command == "docs":
         sys.exit(docs(settings))
-    built = build()
+    work_dir = RELEASE_WORK_DIR if args.release else WORK_DIR
+    built = build_release() if args.release else build()
     if built != 0:
         sys.exit(built)
-    spec = test_binary()
+    spec = test_binary(work_dir)
     seed = args.seed if args.seed is not None else random.randrange(1, 2**31)
     if args.match:
         sys.exit(run_in_one_process(spec, args.match, seed))
-    sys.exit(test(spec, settings.slow_specs, args.names, args.jobs, seed))
+    times_file = os.path.join(work_dir, TIMES_NAME)
+    sys.exit(test(spec, settings.slow_specs, args.names, args.jobs, seed, times_file))
 
 
 def arguments():
@@ -175,6 +193,11 @@ def arguments():
         default=[],
         metavar="PATTERN",
         help="run the tests of this path in one process, as the --match of the test binary",
+    )
+    test.add_argument(
+        "--release",
+        action="store_true",
+        help="test the build that is released, with optimisation, in the work folder %s" % RELEASE_WORK_DIR,
     )
     commands.add_parser("docs", help="build the Haddock documentation in its own work folder, and check it")
     return parser.parse_args()
@@ -227,6 +250,11 @@ def matches_any(module, patterns):
 def build():
     """Build the package and its tests with the development flags, and give the exit code of stack"""
     return subprocess.call(["stack", "build"] + FAST_BUILD + ["--test", "--no-run-tests"])
+
+
+def build_release():
+    """Build the package and its tests as `stack test` does, in a work folder apart, and give the exit code of stack"""
+    return subprocess.call(["stack", "--work-dir", RELEASE_WORK_DIR, "build", "--test", "--no-run-tests"])
 
 
 # docs
@@ -589,9 +617,9 @@ def lines_with_bare_slash(lines):
 # test
 
 
-def test_binary():
-    """The test binary of the build. Run from the root of the repository, it finds the files of the package."""
-    dist = subprocess.check_output(["stack", "path", "--dist-dir"], text=True).strip()
+def test_binary(work_dir=WORK_DIR):
+    """The test binary of the build of a work folder. Run from the root of the repository, it finds its files."""
+    dist = subprocess.check_output(["stack", "--work-dir", work_dir, "path", "--dist-dir"], text=True).strip()
     spec = os.path.join(dist, "build", TEST_SUITE, TEST_SUITE)
     if not os.path.exists(spec):
         sys.exit("haskell-dev: no test binary at %s: the tests must be one suite named %s" % (spec, TEST_SUITE))
@@ -604,7 +632,7 @@ def run_in_one_process(spec, patterns, seed):
     return subprocess.call([spec, "--seed", str(seed)] + matches)
 
 
-def test(spec, slow, names, jobs, seed):
+def test(spec, slow, names, jobs, seed, times_file=TIMES_FILE):
     """Run the specs of the modules the names pick, or every one, in several processes, and report as one run.
 
     The exit code is 0 when every test passed and every test of the
@@ -612,14 +640,14 @@ def test(spec, slow, names, jobs, seed):
     """
     # The test binary lists its tests without running them
     listing = subprocess.run([spec, "--dry-run"], capture_output=True, text=True).stdout
-    shares = longest_first(shares_of(listing, names, slow), last_times())
+    shares = longest_first(shares_of(listing, names, slow), last_times(times_file))
     if not shares:
         print("No spec module has %s in its name" % " or ".join(names) if names else "The test binary has no test")
         return 1
     jobs = max(1, min(jobs, len(shares)))
     started = time.time()
     runs = run_in_processes(spec, shares, jobs, seed)
-    remember_times(runs)
+    remember_times(runs, times_file)
     return report(runs, sum(share.tests for share in shares), time.time() - started, jobs, seed)
 
 
@@ -677,21 +705,21 @@ def longest_first(shares, last):
     return sorted(shares, key=lambda share: -last.get(share.pattern, float("inf")))
 
 
-def last_times():
+def last_times(times_file=TIMES_FILE):
     """How long each share took last time, in seconds by pattern. Nothing when no run was timed yet."""
     try:
-        with open(TIMES_FILE) as handle:
+        with open(times_file) as handle:
             return json.load(handle)
     except (OSError, ValueError):
         return {}
 
 
-def remember_times(runs):
+def remember_times(runs, times_file=TIMES_FILE):
     """Keep how long each share took, for the order of the next run"""
-    times = last_times()
+    times = last_times(times_file)
     times.update({run.share.pattern: round(run.seconds, 2) for run in runs})
     try:
-        with open(TIMES_FILE, "w") as handle:
+        with open(times_file, "w") as handle:
             json.dump(times, handle, indent=0, sort_keys=True)
     except OSError:
         pass  # The order of the next run is a convenience only

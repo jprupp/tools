@@ -44,6 +44,7 @@ haskell-dev build                   # build the package and its tests
 haskell-dev test                    # build, then run every test
 haskell-dev test Psbt Block         # the specs whose module name has a word
 haskell-dev test --match "/Haskoin.Block/asert/"
+haskell-dev test --release           # the same tests on the build that is released
 haskell-dev docs                    # build the documentation and check it
 ```
 
@@ -66,6 +67,13 @@ haskell-dev docs                    # build the documentation and check it
   (`TMPDIR`). `--seed` runs a failure again, `--jobs` sets how many processes
   run, and `--match` runs the tests of a path in one process, with the usual
   output of hspec.
+  `--release` runs the same shares on the build that is released: the one
+  of `stack test`, with optimisation, built in a work folder of its own,
+  `.stack-work-release`, so that the development build stays valid. Add that
+  folder to `.gitignore`. Use it before a release or a deployment: some
+  faults show with optimisation only, such as a value that the optimised
+  code keeps alive and the other frees, and the times of that build are the
+  real ones. It takes minutes to build where the other takes seconds.
 - **`docs`** builds the Haddock documentation in a work folder of its own,
   `.stack-work-docs`, so that the build of `haskell-dev build` stays valid.
   Add that folder to `.gitignore`. Then it checks the documentation, and
