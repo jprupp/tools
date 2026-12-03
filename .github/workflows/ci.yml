@@ -26,5 +26,9 @@ jobs:
       - name: Python syntax
         run: python3 -m py_compile haskell-dev check-long-lines
 
+      # The documentation check of haskell-dev, on made-up output of Haddock
+      - name: Tests of haskell-dev
+        run: python3 -m unittest discover -s tests -v
+
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
