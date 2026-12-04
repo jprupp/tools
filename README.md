@@ -66,7 +66,8 @@ haskell-dev docs                    # build the documentation and check it
   longest last time first. Each process has a temporary folder of its own
   (`TMPDIR`). `--seed` runs a failure again, `--jobs` sets how many processes
   run, and `--match` runs the tests of a path in one process, with the usual
-  output of hspec.
+  output of hspec. Without `--jobs` there are 8 processes, or the `test-jobs`
+  of the package (below), and never more than the machine has processors.
   `--release` runs the same shares on the build that is released: the one
   of `stack test`, with optimisation, built in a work folder of its own,
   `.stack-work-release`, so that the development build stays valid. Add that
@@ -117,8 +118,9 @@ Without the file, the check fails on any problem, as a package without old
 problems wants.
 
 **Settings.** What sets a package apart is in `haskell-dev.toml`, at the root
-of its repository. The file is optional, and so is each setting. Each is a
-list of patterns for names of modules, where `*` stands for any text:
+of its repository. The file is optional, and so is each setting. Most are
+a list of patterns for names of modules, where `*` stands for any text, and
+`test-jobs` is a number:
 
 ```toml
 # The spec modules that take most of the time of the tests
@@ -126,6 +128,9 @@ slow-specs = ["Haskoin.Block", "*.Regtest.*"]
 
 # The modules whose declarations a tool generates
 generated-modules = ["Haskoin.Wallet.Schema.V*"]
+
+# The test processes run at once
+test-jobs = 16
 ```
 
 - **`slow-specs`**: each group of these spec modules is a share of its own,
@@ -135,6 +140,15 @@ generated-modules = ["Haskoin.Wallet.Schema.V*"]
   without a destination in these modules. Haddock has no place in a page for
   some of the names that generated code refers to, as with a schema of
   persistent, and nothing in the sources can change that.
+
+- **`test-jobs`**: how many test processes run at once when `--jobs` is not
+  given, in place of 8. The right count belongs to the package and not to
+  the tool: tests that mostly wait, on nodes in containers for one, gain
+  from more processes than the machine has cores, and tests that compute
+  gain nothing past them. Only a measure of the whole run tells, so try a
+  few counts with `--jobs` and write down the best. It is never more than
+  the processors of the machine, so that the same file serves a workstation
+  and a small server. `--jobs` is taken as given, past the processors too.
 
 Without `slow-specs` the tests still run in several processes, one spec
 module each: the run then lasts as long as the slowest module.

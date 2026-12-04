@@ -74,7 +74,8 @@ import time
 import tomllib
 import urllib.parse
 
-# Modules compiled at once, and test processes run at once, at most
+# Modules compiled at once at most, and test processes run at once in a
+# package that does not set test-jobs
 MOST_JOBS = 8
 
 # The flags of a development build. They must be the same on every build,
@@ -120,7 +121,16 @@ SETTINGS = {
     # change that, so the check leaves those warnings out.
     "generated-modules": "generated_modules",
 }
-Settings = collections.namedtuple("Settings", sorted(SETTINGS.values()))
+# The settings that are a whole number, of one or more. One left out is not
+# set.
+NUMBER_SETTINGS = {
+    # How many test processes run at once, where the flag --jobs is not
+    # given: the count that suits the tests of the package, which only a
+    # measure of its whole run tells. Never more than the processors of the
+    # machine, so that one file serves a workstation and a small server.
+    "test-jobs": "test_jobs",
+}
+Settings = collections.namedtuple("Settings", sorted(SETTINGS.values()) + sorted(NUMBER_SETTINGS.values()))
 
 # The start of the names GHC generates for a type that derives Generic.
 # Haddock has no place in a page for them either, in any package.
@@ -157,7 +167,8 @@ def main():
     if args.match:
         sys.exit(run_in_one_process(spec, args.match, seed))
     times_file = os.path.join(work_dir, TIMES_NAME)
-    sys.exit(test(spec, settings.slow_specs, args.names, args.jobs, seed, times_file))
+    jobs = jobs_of(args.jobs, settings.test_jobs, os.cpu_count() or 1)
+    sys.exit(test(spec, settings.slow_specs, args.names, jobs, seed, times_file))
 
 
 def arguments():
@@ -178,8 +189,9 @@ def arguments():
         "-j",
         "--jobs",
         type=int,
-        default=min(MOST_JOBS, os.cpu_count() or 1),
-        help="how many processes to run at once (default: %(default)s)",
+        default=None,
+        help="how many processes to run at once (default: the test-jobs of %s, or %d, and no more than the processors)"
+        % (SETTINGS_FILE, MOST_JOBS),
     )
     test.add_argument(
         "--seed",
@@ -230,13 +242,28 @@ def read_settings():
 
 def settings_of(given):
     """The settings out of the content of the file. A name this script does not know is a mistake."""
-    unknown = sorted(set(given) - set(SETTINGS))
+    names = list(SETTINGS) + list(NUMBER_SETTINGS)
+    unknown = sorted(set(given) - set(names))
     if unknown:
-        raise ValueError("no setting is named %s: there are %s" % (", ".join(unknown), ", ".join(SETTINGS)))
-    for name, patterns in given.items():
-        if not isinstance(patterns, list) or not all(isinstance(pattern, str) for pattern in patterns):
+        raise ValueError("no setting is named %s: there are %s" % (", ".join(unknown), ", ".join(names)))
+    for name, value in given.items():
+        if name in NUMBER_SETTINGS:
+            # a boolean is an int in Python, and no count
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError("%s must be a whole number of one or more, as 16" % name)
+        elif not isinstance(value, list) or not all(isinstance(pattern, str) for pattern in value):
             raise ValueError('%s must be a list of texts, as ["Haskoin.Block", "*.Regtest.*"]' % name)
-    return Settings(**{field: tuple(given.get(name, ())) for name, field in SETTINGS.items()})
+    lists = {field: tuple(given.get(name, ())) for name, field in SETTINGS.items()}
+    numbers = {field: given.get(name) for name, field in NUMBER_SETTINGS.items()}
+    return Settings(**lists, **numbers)
+
+
+def jobs_of(asked, setting, processors):
+    """How many test processes to run at once: what --jobs asks, as given; or else the test-jobs of the
+    package, or MOST_JOBS without it, and no more than the processors of the machine"""
+    if asked is not None:
+        return asked
+    return min(MOST_JOBS if setting is None else setting, processors)
 
 
 def matches_any(module, patterns):

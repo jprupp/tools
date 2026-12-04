@@ -1,4 +1,4 @@
-"""Tests of the documentation check of haskell-dev, on made-up output of Haddock and ghc-pkg.
+"""Tests of the documentation check of haskell-dev, on made-up output of Haddock and ghc-pkg, and of its settings.
 
 Run them from the root of the repository: python3 -m unittest discover -s tests
 """
@@ -125,3 +125,45 @@ class BrokenLinks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettingsOfAPackage(unittest.TestCase):
+    def test_no_file_sets_nothing(self):
+        settings = dev.settings_of({})
+        self.assertEqual(settings.slow_specs, ())
+        self.assertEqual(settings.generated_modules, ())
+        self.assertIsNone(settings.test_jobs)
+
+    def test_the_lists_and_the_number(self):
+        settings = dev.settings_of({"slow-specs": ["Haskoin.Block", "*.Regtest.*"], "test-jobs": 20})
+        self.assertEqual(settings.slow_specs, ("Haskoin.Block", "*.Regtest.*"))
+        self.assertEqual(settings.test_jobs, 20)
+
+    def test_a_name_that_is_no_setting(self):
+        with self.assertRaisesRegex(ValueError, "no setting is named jobs"):
+            dev.settings_of({"jobs": 20})
+
+    def test_a_count_that_is_no_whole_number_of_one_or_more(self):
+        for wrong in (0, -4, 2.5, "20", True, [20]):
+            with self.assertRaisesRegex(ValueError, "test-jobs must be a whole number"):
+                dev.settings_of({"test-jobs": wrong})
+
+    def test_a_list_that_is_none(self):
+        with self.assertRaisesRegex(ValueError, "slow-specs must be a list of texts"):
+            dev.settings_of({"slow-specs": 3})
+
+
+class JobsOfATestRun(unittest.TestCase):
+    def test_without_flag_or_setting(self):
+        self.assertEqual(dev.jobs_of(None, None, 24), dev.MOST_JOBS)
+        self.assertEqual(dev.jobs_of(None, None, 4), 4)
+
+    def test_the_setting_and_no_more_than_the_processors(self):
+        self.assertEqual(dev.jobs_of(None, 20, 24), 20)
+        self.assertEqual(dev.jobs_of(None, 20, 4), 4)
+        self.assertEqual(dev.jobs_of(None, 2, 24), 2)
+
+    def test_the_flag_as_given(self):
+        self.assertEqual(dev.jobs_of(3, 20, 24), 3)
+        self.assertEqual(dev.jobs_of(32, 20, 24), 32)
+        self.assertEqual(dev.jobs_of(32, None, 4), 32)

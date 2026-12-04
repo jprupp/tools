@@ -26,7 +26,8 @@ jobs:
       - name: Python syntax
         run: python3 -m py_compile haskell-dev check-long-lines
 
-      # The documentation check of haskell-dev, on made-up output of Haddock
+      # The documentation check of haskell-dev, on made-up output of Haddock,
+      # and its settings
       - name: Tests of haskell-dev
         run: python3 -m unittest discover -s tests -v
 
