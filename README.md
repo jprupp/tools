@@ -243,8 +243,10 @@ one a step, so that the workflow and `ci-local` run the same ones:
 `--nix` or `--no-nix`, for Stack; `BENCH=true` adds the benchmarks to each
 build, and `PACKAGES` names the Ubuntu packages of `apt`. Together the three
 builds are the build of `stack build --test --haddock --no-haddock-deps`,
-cut so that each shows its time: the `haddock` step configures the package
-again, and GHC finds every module up to date. `tests` is
+cut so that each shows its time. The `haddock` step runs Haddock every
+time (`--force-dirty`): after a build without `--haddock`, Stack can take
+the documentation of an earlier build as current and skip it. It configures
+the package again, and GHC finds every module up to date. `tests` is
 `haskell-dev test --no-build`: the built suite in several processes, one for
 each processor at most (fewer when the package's `test-jobs` says so), and
 the failures printed at the end.

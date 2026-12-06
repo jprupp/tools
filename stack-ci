@@ -13,8 +13,10 @@
 #                 BENCH=true, its benchmarks
 #   package       build the package, its tests and its benchmarks, run nothing
 #   haddock       build the documentation of the package, without that of
-#                 the dependencies; compiles nothing again (Stack configures
-#                 the package again, and GHC finds every module up to date)
+#                 the dependencies, every time: --force-dirty, since Stack
+#                 can take a package built without it after a build with it
+#                 as documented. It compiles nothing again: Stack configures
+#                 the package again, and GHC finds every module up to date.
 #   tests         run the built test suite in several processes, one for each
 #                 processor at most: `haskell-dev test --no-build`
 #
@@ -54,7 +56,8 @@ case $2 in
     stack "$nix" build "${install[@]}" "${components[@]}" --no-run-tests
     ;;
   haddock)
-    stack "$nix" build "${install[@]}" "${components[@]}" --no-run-tests --haddock --no-haddock-deps
+    stack "$nix" build "${install[@]}" "${components[@]}" --no-run-tests --haddock --no-haddock-deps \
+      --force-dirty
     ;;
   tests)
     python3 "$here/haskell-dev" test --no-build --stack-option="$nix"

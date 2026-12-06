@@ -184,3 +184,14 @@ class ABuiltSuite(unittest.TestCase):
                 spec = dev.test_binary(dev.WORK_DIR, ["--nix"])
         self.assertEqual(spec, os.path.join("dist", "build", "spec", "spec"))
         self.assertEqual(path.call_args.args[0], ["stack", "--nix", "--work-dir", ".stack-work", "path", "--dist-dir"])
+
+
+class TheColoursOfHspec(unittest.TestCase):
+    # hspec colours its output on GitHub Actions, even into a pipe
+    def test_a_coloured_listing(self):
+        listing = "\nHaskoin.Store.Alarm\n  the alarm\n    sleeps [\x1b[32m\u2714\x1b[0m]\n"
+        self.assertEqual(dev.shares_of(listing, [], ()), [dev.Share("/Haskoin.Store.Alarm/", 1)])
+
+    def test_a_coloured_summary(self):
+        found = dev.summary_of("Finished\n\x1b[31m1575 examples, 2 failures, 1 pending\x1b[0m\n")
+        self.assertEqual(found.groups(), ("1575", "2", "1"))
