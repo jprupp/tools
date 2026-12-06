@@ -18,7 +18,9 @@
 #                 as documented. It compiles nothing again: Stack configures
 #                 the package again, and GHC finds every module up to date.
 #   tests         run the built test suite in several processes, one for each
-#                 processor at most: `haskell-dev test --no-build`
+#                 processor at most: `haskell-dev test --no-build`; a package
+#                 whose suite is not an hspec suite named spec runs it in one
+#                 process, as `stack build --test` does
 #
 # The build is the one `stack build --test --haddock --no-haddock-deps` made in
 # one command before: in steps, so that each shows how long it takes.
@@ -60,7 +62,13 @@ case $2 in
       --force-dirty
     ;;
   tests)
-    python3 "$here/haskell-dev" test --no-build --stack-option="$nix"
+    # haskell-dev splits only an hspec suite named spec; a package with another
+    # suite runs it as before, in one process, with the build's own options
+    if [ -x "$(stack "$nix" path --dist-dir)/build/spec/spec" ]; then
+      python3 "$here/haskell-dev" test --no-build --stack-option="$nix"
+    else
+      stack "$nix" build "${install[@]}" "${components[@]}"
+    fi
     ;;
   *) usage ;;
 esac

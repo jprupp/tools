@@ -249,7 +249,9 @@ the documentation of an earlier build as current and skip it. It configures
 the package again, and GHC finds every module up to date. `tests` is
 `haskell-dev test --no-build`: the built suite in several processes, one for
 each processor at most (fewer when the package's `test-jobs` says so), and
-the failures printed at the end.
+the failures printed at the end. A package whose suite is not an hspec
+suite named `spec` runs it in one process instead, as `stack build --test`
+does.
 
 ### `ci-local`
 
