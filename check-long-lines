@@ -11,7 +11,8 @@ those lines over time. Two kinds of line are left out, since they cannot be
 split:
 
 * a line that holds a URL, which a tool reads only on one line;
-* a row of a Markdown table, a format with no way to continue a line.
+* a row of a Markdown table, a format with no way to continue a line, in a
+  Markdown file or in the Markdown of a YAML file (an OpenAPI description).
 
 Every other line can be split, a long string or a hexadecimal constant too.
 Inside GitHub Actions each long line is an error annotation on its file.
@@ -76,7 +77,10 @@ def too_long(path, text, limit):
     """Whether a line is too long and can be split"""
     if len(text) < limit or "://" in text:
         return False
-    return not (path.endswith(".md") and text.lstrip().startswith("|"))
+    # a line of YAML starts with "|" only inside a block of text, such as the
+    # Markdown of an OpenAPI description
+    markdown = path.endswith((".md", ".yaml", ".yml"))
+    return not (markdown and text.lstrip().startswith("|"))
 
 
 def report(path, number, message):

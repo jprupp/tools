@@ -209,8 +209,9 @@ given as the base: `check-long-lines origin/master`, or
 default the limit is 120 characters, which a line must stay under, in
 `*.hs`, `*.yaml`, `*.cabal` and `*.md`. Only the lines that the change adds
 count, so a package with long lines from before can take the check. A line
-with a URL, or a row of a Markdown table, is left out: neither can be
-split. Inside GitHub Actions each long line is an error annotation on its
+with a URL, or a row of a Markdown table (in a Markdown file, or in the
+Markdown of a YAML file such as an OpenAPI description), is left out:
+neither can be split. Inside GitHub Actions each long line is an error annotation on its
 file.
 
 ### `check-stack-paths`
