@@ -1,0 +1,35 @@
+# The image of a GitHub runner, as far as ci-local replicates one: Ubuntu 26.04,
+# a non-root user "runner" with passwordless sudo, the tools that the steps of
+# the shared workflow call, and Podman for tests that start containers.
+FROM docker.io/library/ubuntu:26.04
+ENV DEBIAN_FRONTEND=noninteractive
+# Packages that a runner image has and the workflow does not name. The list is
+# an assumption about the runner: report it, do not trust it.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential curl git python3 jq xz-utils ca-certificates sudo \
+    libgmp-dev libffi-dev zlib1g-dev libtinfo-dev libncurses-dev libnuma-dev \
+    gnupg netbase bzip2 unzip rsync \
+    podman catatonit fuse-overlayfs uidmap passt slirp4netns crun \
+    && rm -rf /var/lib/apt/lists/*
+# A runner's user: uid 1000, passwordless sudo. The ubuntu user of the image
+# is renamed, so that --userns=keep-id on a host user of uid 1000 fits.
+RUN usermod -l runner -d /home/runner -m ubuntu \
+    && groupmod -n runner ubuntu \
+    && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner \
+    && printf 'runner:1:999\nrunner:1001:64535\n' > /etc/subuid \
+    && printf 'runner:1:999\nrunner:1001:64535\n' > /etc/subgid \
+    && mkdir -p /nix && chown runner:runner /nix
+# Nested rootless Podman: file storage on a plain volume, not on overlay of overlay
+RUN mkdir -p /home/runner/.config/containers \
+    && printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' \
+       > /home/runner/.config/containers/storage.conf \
+    && printf '[containers]\nuserns = "host"\ncgroups = "disabled"\nlog_driver = "k8s-file"\n' \
+       > /home/runner/.config/containers/containers.conf \
+    && printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
+       >> /home/runner/.config/containers/containers.conf \
+    && chown -R runner:runner /home/runner/.config
+# The mount points of the caches, owned by the user, with the parents they imply
+RUN mkdir -p /home/runner/.local/bin /home/runner/.local/share/containers /home/runner/.stack \
+    && chown -R runner:runner /home/runner
+USER runner
+WORKDIR /home/runner

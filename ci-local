@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# Replay the jobs of the shared GitHub Actions workflow haskell-stack.yml of
+# jprupp/tools on this machine, in rootless Podman containers.
+#
+#   ci-local [options] SOURCE
+#
+# SOURCE is a git checkout (a path) or a repository URL. Options:
+#
+#   --commit REV      commit to test (default: HEAD of SOURCE)
+#   --base REV        commit to compare for the line check (default: REV^)
+#   --apt "PKGS"      apt packages of the os job (the workflow's apt-packages)
+#   --bench           compile the benchmarks too (the workflow's bench: true)
+#   --docs            run the documentation check (docs-check: true)
+#   --line-length N   limit of the line check (default 0: no line check)
+#   --env "A=1"       a NAME=value for the build, repeatable (the env input)
+#   --job JOB         os, nix, lines or all (default all)
+#   --tools SRC       checkout of jprupp/tools (default: its public URL)
+#   --memory SIZE     memory limit of each container (default 16g)
+#   --vm              run each job in a QEMU/KVM machine from the Ubuntu 26.04
+#                     cloud image instead of a container: Podman is then not
+#                     nested, as on a GitHub runner (a VM per job kind, kept
+#                     between runs, so Stack and Nix caches persist in it)
+#   --vm-cpus N       virtual processors of the machine (default 8)
+#   --vm-memory SIZE  its memory (default 12G)
+#   --home DIR        where checkouts, caches, machines and logs live
+#                     (default: $XDG_CACHE_HOME/ci-local, or ~/.cache/ci-local)
+#
+# Without --vm each job runs in a container of the image ci-local-runner
+# (ci-local.d/Containerfile, next to this script): Ubuntu 26.04, user
+# "runner" with sudo, and Podman inside, for tests that start containers. A job has its own Stack, Nix and
+# .stack-work caches under DIR/cache, kept between runs as actions/cache
+# would. One heavy job runs at a time: a lock serialises ci-local runs.
+#
+# Prints PASS or FAIL for each job, with the log of it. Exit status: 0 only
+# if every job passed.
+set -uo pipefail
+
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+home=${XDG_CACHE_HOME:-$HOME/.cache}/ci-local
+files=$here/ci-local.d
+commit=""
+base=""
+apt=""
+bench=false
+docs=false
+limit=0
+job=all
+tools=https://github.com/jprupp/tools
+memory=16g
+vm=false
+vm_cpus=8
+vm_memory=12G
+extra_env=""
+
+die() { echo "ci-local: $*" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --commit) commit=$2; shift 2 ;;
+    --base) base=$2; shift 2 ;;
+    --apt) apt=$2; shift 2 ;;
+    --bench) bench=true; shift ;;
+    --docs) docs=true; shift ;;
+    --line-length) limit=$2; shift 2 ;;
+    --env) extra_env+="$2"$'\n'; shift 2 ;;
+    --job) job=$2; shift 2 ;;
+    --tools) tools=$2; shift 2 ;;
+    --memory) memory=$2; shift 2 ;;
+    --vm) vm=true; shift ;;
+    --vm-cpus) vm_cpus=$2; shift 2 ;;
+    --vm-memory) vm_memory=$2; shift 2 ;;
+    --home) home=$2; shift 2 ;;
+    -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d'; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) source=$1; shift ;;
+  esac
+done
+[ -n "${source:-}" ] || die "no SOURCE given (see --help)"
+case $job in os|nix|lines|all) ;; *) die "unknown job $job" ;; esac
+case $source in /*|./*|../*) source=$(readlink -f "$source") ;; esac
+
+name=$(basename "${source%.git}")
+mkdir -p "$home/logs" "$home/cache" "$home/work"
+
+# One heavy build at a time, across runs of this script
+exec 9> "$home/lock"
+flock 9
+
+# The image of the runner: built once, rebuilt when the Containerfile changes
+if [ "$vm" = false ]; then
+  podman build -q -t ci-local-runner -f "$files/Containerfile" "$files" > /dev/null || die "image build failed"
+fi
+
+# Check out SOURCE and the tools for one job, as actions/checkout does:
+# the working tree is kept between runs (its .stack-work is the cache)
+checkout() {
+  local dir=$1
+  if [ ! -d "$dir/src/.git" ]; then
+    mkdir -p "$dir"
+    git clone -q "$source" "$dir/src" || return 1
+  fi
+  git -C "$dir/src" fetch -q "$source" '+refs/heads/*:refs/remotes/origin/*' || return 1
+  local rev=${commit:-$(git -C "$dir/src" rev-parse origin/HEAD 2> /dev/null || git -C "$source" rev-parse HEAD)}
+  git -C "$dir/src" checkout -q -f --detach "$rev" || return 1
+  # drop everything but the build caches, so a stale file cannot hide a problem
+  git -C "$dir/src" clean -q -fdx -e .stack-work -e .stack-work-docs -e .jprupp-tools
+  rm -rf "$dir/src/.jprupp-tools"
+  git clone -q "$tools" "$dir/src/.jprupp-tools"
+}
+
+# ---------------------------------------------------------------------------
+# The machine of --vm
+vmdir=$home/vm
+base_url=https://cloud-images.ubuntu.com/releases/resolute/release
+base_image=ubuntu-26.04-server-cloudimg-amd64.img
+ssh_opts=(-i "$vmdir/id_ci" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+  -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=30)
+vm_pid=""
+
+# The official cloud image, verified against Ubuntu's SHA256SUMS
+fetch_base_image() {
+  [ -f "$vmdir/base.img" ] && return 0
+  mkdir -p "$vmdir"
+  echo "downloading $base_image"
+  curl -sSfL "$base_url/$base_image" -o "$vmdir/base.img.part" || return 1
+  local want got
+  want=$(curl -sSfL "$base_url/SHA256SUMS" | awk -v f="*$base_image" '$2 == f { print $1 }')
+  got=$(sha256sum "$vmdir/base.img.part" | awk '{ print $1 }')
+  [ -n "$want" ] && [ "$want" = "$got" ] || { echo "checksum of the image differs"; return 1; }
+  mv "$vmdir/base.img.part" "$vmdir/base.img"
+}
+
+# A key for these machines only, never the owner's
+make_key() {
+  [ -f "$vmdir/id_ci" ] || ssh-keygen -q -t ed25519 -N '' -C ci-local -f "$vmdir/id_ci"
+}
+
+# The overlay of a job kind: the base stays pristine, the caches live in the overlay
+make_overlay() {
+  local kind=$1
+  [ -f "$vmdir/$kind.qcow2" ] && return 0
+  qemu-img create -q -f qcow2 -F qcow2 -b "$vmdir/base.img" "$vmdir/$kind.qcow2" 100G
+  # cloud-init: the user of a runner, with the key and passwordless sudo
+  local seed=$vmdir/seed-$kind
+  mkdir -p "$seed"
+  cat > "$seed/user-data" <<EOT
+#cloud-config
+users:
+  - name: runner
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - $(cat "$vmdir/id_ci.pub")
+ssh_pwauth: false
+EOT
+  printf 'instance-id: ci-local-%s\nlocal-hostname: runner\n' "$kind" > "$seed/meta-data"
+  genisoimage -quiet -output "$vmdir/seed-$kind.iso" -volid cidata -joliet -rock \
+    "$seed/user-data" "$seed/meta-data"
+}
+
+free_port() {
+  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+
+# Boot the machine of a kind; sets vm_port and vm_pid
+boot_vm() {
+  local kind=$1
+  vm_port=$(free_port)
+  qemu-system-x86_64 -enable-kvm -cpu host -smp "$vm_cpus" -m "$vm_memory" \
+    -drive "file=$vmdir/$kind.qcow2,if=virtio" \
+    -drive "file=$vmdir/seed-$kind.iso,if=virtio,media=cdrom,readonly=on" \
+    -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$vm_port-:22" -device virtio-net-pci,netdev=n0 \
+    -display none -serial "file:$vmdir/$kind.console" \
+    -daemonize -pidfile "$vmdir/$kind.pid" || return 1
+  vm_pid=$(cat "$vmdir/$kind.pid")
+  local i
+  for i in $(seq 1 120); do
+    ssh "${ssh_opts[@]}" -p "$vm_port" runner@127.0.0.1 true 2> /dev/null && return 0
+    sleep 2
+  done
+  echo "the machine did not answer on ssh"
+  return 1
+}
+
+vm_ssh() { ssh "${ssh_opts[@]}" -p "$vm_port" runner@127.0.0.1 "$@"; }
+
+# Shut the machine down, and kill it if it does not go
+stop_vm() {
+  [ -n "$vm_pid" ] || return 0
+  vm_ssh 'sudo poweroff' 2> /dev/null || true
+  local i
+  for i in $(seq 1 30); do
+    kill -0 "$vm_pid" 2> /dev/null || { vm_pid=""; return 0; }
+    sleep 2
+  done
+  kill "$vm_pid" 2> /dev/null
+  sleep 2
+  kill -9 "$vm_pid" 2> /dev/null
+  vm_pid=""
+}
+
+# What a runner image has and the steps need, installed once into the overlay;
+# unlike the container, Podman here is not nested
+provision_vm() {
+  vm_ssh 'cloud-init status --wait > /dev/null; [ -f ~/.provisioned ]' && return 0
+  vm_ssh 'sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential curl git python3 jq xz-utils ca-certificates rsync \
+    libgmp-dev libffi-dev zlib1g-dev libtinfo-dev libncurses-dev libnuma-dev \
+    gnupg netbase bzip2 unzip podman catatonit uidmap passt crun && touch ~/.provisioned'
+}
+
+# Run one job in the machine of its kind, on the checkout in $2
+run_in_vm() {
+  local j=$1 src=$2 lines_base=$3 kind=$1 status
+  [ "$kind" = lines ] && kind=os
+  fetch_base_image || return 1
+  make_key
+  make_overlay "$kind"
+  boot_vm "$kind" || { stop_vm; return 1; }
+  echo "machine: $vm_cpus cpus, $vm_memory, $(vm_ssh 'nproc; free -g | sed -n 2p; uname -r' | tr '\n' ' ')"
+  provision_vm || { stop_vm; return 1; }
+  # the checkout, with the tools, without the build caches of the container mode
+  vm_ssh 'mkdir -p ~/src ~/steps'
+  rsync -a --delete --exclude .stack-work --exclude .stack-work-docs -e "ssh ${ssh_opts[*]} -p $vm_port" \
+    "$src/" runner@127.0.0.1:src/
+  rsync -a -e "ssh ${ssh_opts[*]} -p $vm_port" "$files/steps/job.sh" runner@127.0.0.1:steps/
+  # the settings of job.sh, quoted for the remote shell
+  {
+    printf 'export PACKAGES=%q BENCH=%q DOCS=%q LIMIT=%q BASE=%q EXTRA_ENV=%q GITHUB_ACTIONS=true CI=true\n' \
+      "$apt" "$bench" "$docs" "$limit" "$lines_base" "$extra_env"
+  } | vm_ssh 'cat > ~/steps/env.sh'
+  vm_ssh 'cd ~/src && . ~/steps/env.sh && ~/steps/job.sh '"$j"
+  status=$?
+  stop_vm
+  return $status
+}
+
+run_job() {
+  local j=$1
+  local stamp log dir rev status start
+  stamp=$(date +%Y%m%d-%H%M%S)
+  dir=$home/work/$name/$j
+  log=$home/logs/$name-$j-$stamp.log
+  start=$(date +%s)
+  (
+    echo "ci-local: job $j of $source at ${commit:-HEAD}, $(date -Is)"
+    checkout "$dir" || { echo "checkout failed"; exit 1; }
+    rev=$(git -C "$dir/src" rev-parse HEAD)
+    echo "commit $rev"
+    local cache=$home/cache/$name/$j
+    mkdir -p "$cache/stack" "$cache/nix" "$home/cache/containers"
+    local lines_base=${base:-$(git -C "$dir/src" rev-parse "$rev^")}
+    if [ "$vm" = true ]; then
+      run_in_vm "$j" "$dir/src" "$lines_base"
+      exit $?
+    fi
+    # Podman inside needs /dev/fuse, /dev/net/tun, SYS_ADMIN and an unmasked /proc;
+    # keep-id gives the container user the uid of the host user, so the mounted
+    # folders belong to both. The sub-ids of the inner Podman fit the mapping.
+    podman run --rm --name "ci-local-$name-$j" \
+      --memory "$memory" --memory-swap "$memory" \
+      --userns=keep-id:uid=1000,gid=1000 \
+      --device /dev/fuse --device /dev/net/tun \
+      --cap-add SYS_ADMIN --security-opt label=disable --security-opt unmask=ALL \
+      -v "$dir/src:/work" -w /work \
+      -v "$files/steps:/steps:ro" \
+      -v "$cache/stack:/home/runner/.stack" \
+      -v "$cache/nix:/nix" \
+      -v "$home/cache/containers:/home/runner/.local/share/containers" \
+      -e PACKAGES="$apt" -e BENCH="$bench" -e DOCS="$docs" -e LIMIT="$limit" \
+      -e BASE="$lines_base" -e EXTRA_ENV="$extra_env" \
+      -e GITHUB_ACTIONS=true -e CI=true \
+      ci-local-runner /steps/job.sh "$j"
+  ) > "$log" 2>&1
+  status=$?
+  local secs=$(( $(date +%s) - start ))
+  local verdict=PASS
+  [ $status -eq 0 ] || verdict=FAIL
+  printf '%s  %-5s %4ds  %s\n' "$verdict" "$j" "$secs" "$log"
+  grep -E '[0-9]+ examples?, [0-9]+ failures?' "$log" | sed 's/^/        /' | tail -20
+  [ $status -eq 0 ]
+}
+
+# A run that is interrupted must not leave a machine behind
+kill_machines() {
+  local f
+  for f in "$vmdir"/*.pid; do
+    [ -f "$f" ] && kill "$(cat "$f")" 2> /dev/null
+  done
+  return 0
+}
+trap kill_machines INT TERM
+
+jobs=$job
+[ "$job" = all ] && jobs="lines os nix"
+[ "$limit" -gt 0 ] || jobs=${jobs/lines/}
+failed=0
+for j in $jobs; do
+  run_job "$j" || failed=1
+done
+exit $failed

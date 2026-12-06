@@ -227,6 +227,46 @@ fails on an undefined symbol. The shared workflow runs it when it restores
 a cache of another `stack.yaml.lock`; run it by hand when a build fails so
 after a new pin.
 
+### `ci-local`
+
+Runs the jobs of the shared CI workflow (below) on this machine, to see a
+branch pass or fail as CI would before any pull request exists, since the
+workflow runs only on `master` and on pull requests:
+
+```sh
+ci-local --apt "libsecp256k1-dev pkg-config" --bench --docs \
+  --line-length 120 --base origin/master ~/Source/haskoin-core
+```
+
+The options repeat the workflow's inputs (`--apt`, `--bench`, `--docs`,
+`--line-length`, `--env`); `--job os`, `nix` or `lines` runs one job, and
+`--commit` tests a commit other than `HEAD`. `ci-local --help` lists them
+all. It prints `PASS` or `FAIL` for each job, with its log, and exits with 0
+only if every job passed.
+
+Each job runs on Ubuntu 26.04, as the workflow's runners do, in one of two
+places:
+
+- **A rootless Podman container** (the default), built from
+  `ci-local.d/Containerfile`. Tests that start containers of their own then
+  run Podman inside Podman, which needs `/dev/fuse`, `/dev/net/tun`, and the
+  container's user namespace mapped to yours: the script passes those flags.
+- **A QEMU/KVM machine** with `--vm`, from Ubuntu's cloud image checked
+  against its published checksums. A GitHub runner is a virtual machine, so
+  this is the closer replica: Podman is not nested, and the Nix job uses the
+  multi-user daemon as the workflow's Nix action does. It needs `/dev/kvm`
+  for your user, `qemu-system-x86_64`, `qemu-img` and `genisoimage`, and no
+  root. One machine per job kind is kept, so its caches persist.
+
+Caches, machines, checkouts and logs live in `~/.cache/ci-local` (or
+`--home DIR`). One run at a time: a lock serialises them, since a cold run
+builds GHC's packages from nothing in each job.
+
+What it cannot replicate: the processor is this machine's, so code that
+picks an implementation by processor features runs only the paths this
+processor has; and a GitHub runner has more preinstalled than the workflow
+names, which the image and the machine approximate with a list of packages.
+
 ## Shared CI workflow
 
 `.github/workflows/haskell-stack.yml` is the CI of every package. A package
