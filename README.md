@@ -35,9 +35,10 @@ in `app`, and the tests in one [hspec](https://hspec.github.io/) suite named
 The loop of work on the code: build, test, and check the documentation, each
 much faster than the plain Stack command. It is for the time between two
 commits. It changes nothing in what is released: `stack build`, `stack test`
-and `stack bench` still build with optimisation, and CI builds and tests
-with them. CI runs only the documentation check of `haskell-dev`, for a
-package that asks for it (`docs-check`).
+and `stack bench` still build with optimisation, and CI builds with them.
+CI runs two parts of `haskell-dev`: the tests of its own build, in several
+processes (`test --no-build`), and the documentation check, for a package
+that asks for it (`docs-check`).
 
 ```sh
 haskell-dev build                   # build the package and its tests
@@ -45,6 +46,7 @@ haskell-dev test                    # build, then run every test
 haskell-dev test Psbt Block         # the specs whose module name has a word
 haskell-dev test --match "/Haskoin.Block/asert/"
 haskell-dev test --release           # the same tests on the build that is released
+haskell-dev test --no-build --stack-option=--nix   # the suite as built, no build
 haskell-dev docs                    # build the documentation and check it
 ```
 
@@ -75,6 +77,11 @@ haskell-dev docs                    # build the documentation and check it
   faults show with optimisation only, such as a value that the optimised
   code keeps alive and the other frees, and the times of that build are the
   real ones. It takes minutes to build where the other takes seconds.
+  `--no-build` builds nothing and runs the suite as it was built last, found
+  with `stack path --dist-dir` in the work folder (that of `--release` with
+  it): CI runs it after its own `stack build --test --no-run-tests`. Each
+  `--stack-option` goes to every call of Stack, before its command, as
+  `--stack-option=--nix` for a build made with `stack --nix`.
 - **`docs`** builds the Haddock documentation in a work folder of its own,
   `.stack-work-docs`, so that the build of `haskell-dev build` stays valid.
   Add that folder to `.gitignore`. Then it checks the documentation, and
@@ -227,6 +234,21 @@ fails on an undefined symbol. The shared workflow runs it when it restores
 a cache of another `stack.yaml.lock`; run it by hand when a build fails so
 after a new pin.
 
+### `stack-ci`
+
+The commands of the build and test steps of the shared workflow (below),
+one a step, so that the workflow and `ci-local` run the same ones:
+`stack-ci --no-nix dependencies`, then `package`, `haddock` and `tests`
+(and `apt` and `nixpkgs`, of the steps before). The first of the pair is
+`--nix` or `--no-nix`, for Stack; `BENCH=true` adds the benchmarks to each
+build, and `PACKAGES` names the Ubuntu packages of `apt`. Together the three
+builds are the build of `stack build --test --haddock --no-haddock-deps`,
+cut so that each shows its time: the `haddock` step configures the package
+again, and GHC finds every module up to date. `tests` is
+`haskell-dev test --no-build`: the built suite in several processes, one for
+each processor at most (fewer when the package's `test-jobs` says so), and
+the failures printed at the end.
+
 ### `ci-local`
 
 Runs the jobs of the shared CI workflow (below) on this machine, to see a
@@ -242,7 +264,9 @@ The options repeat the workflow's inputs (`--apt`, `--bench`, `--docs`,
 `--line-length`, `--env`); `--job os`, `nix` or `lines` runs one job, and
 `--commit` tests a commit other than `HEAD`. `ci-local --help` lists them
 all. It prints `PASS` or `FAIL` for each job, with its log, and exits with 0
-only if every job passed.
+only if every job passed. Each step in a log starts with the time of day,
+and a job ends with a line of the seconds of each step, such as
+`Build the dependencies 410, Build the package 220, Run the tests 95`.
 
 Each job runs on Ubuntu 26.04, as the workflow's runners do, in one of two
 places:
@@ -258,9 +282,11 @@ places:
   for your user, `qemu-system-x86_64`, `qemu-img` and `genisoimage`, and no
   root. One machine per job kind is kept, so its caches persist.
 
-Caches, machines, checkouts and logs live in `~/.cache/ci-local` (or
-`--home DIR`). One run at a time: a lock serialises them, since a cold run
-builds GHC's packages from nothing in each job.
+The `os` and `nix` jobs run at the same time, as on GitHub, each in its own
+container or machine; `--serial` runs them one after the other, for a
+machine short of memory (two machines take `--vm-memory` each). Caches,
+machines, checkouts and logs live in `~/.cache/ci-local` (or `--home DIR`).
+Whole runs of `ci-local` wait for each other: a lock serialises them.
 
 What it cannot replicate: the processor is this machine's, so code that
 picks an implementation by processor features runs only the paths this
@@ -290,7 +316,11 @@ jobs:
 
 It builds and tests the package twice with Stack: against the C libraries
 that Ubuntu packages, with `--no-nix`, and with `--nix`, so that GHC and the
-C libraries come from nixpkgs. Both jobs build the Haddock documentation, so
+C libraries come from nixpkgs. Each job builds the dependencies, the package
+and its documentation in steps of their own, then runs the test suite in
+several processes, one for each processor of the runner at most
+(`stack-ci`). Under `--nix` the tests run outside `nix-shell`, with the
+`PATH` of the runner, so that tests that start Podman find it. Both jobs build the Haddock documentation, so
 broken markup fails CI, and both run `check-stack-paths` first. A cache
 restored from another `stack.yaml.lock` loses its packages from git first
 (`drop-git-deps`). The cache of the build with the OS libraries is kept per

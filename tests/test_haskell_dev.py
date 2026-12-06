@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import os
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, "..", "haskell-dev")
@@ -167,3 +168,19 @@ class JobsOfATestRun(unittest.TestCase):
         self.assertEqual(dev.jobs_of(3, 20, 24), 3)
         self.assertEqual(dev.jobs_of(32, 20, 24), 32)
         self.assertEqual(dev.jobs_of(32, None, 4), 32)
+
+
+class ABuiltSuite(unittest.TestCase):
+    def test_the_options_of_ci(self):
+        argv = ["haskell-dev", "test", "--no-build", "--stack-option=--nix"]
+        with mock.patch("sys.argv", argv):
+            args = dev.arguments()
+        self.assertTrue(args.no_build)
+        self.assertEqual(args.stack_option, ["--nix"])
+
+    def test_the_binary_is_found_with_the_options_of_its_build(self):
+        with mock.patch.object(dev.subprocess, "check_output", return_value="dist\n") as path:
+            with mock.patch.object(dev.os.path, "exists", return_value=True):
+                spec = dev.test_binary(dev.WORK_DIR, ["--nix"])
+        self.assertEqual(spec, os.path.join("dist", "build", "spec", "spec"))
+        self.assertEqual(path.call_args.args[0], ["stack", "--nix", "--work-dir", ".stack-work", "path", "--dist-dir"])

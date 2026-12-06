@@ -6,6 +6,8 @@
     haskell-dev test Psbt Block    run the specs whose module name has a word
     haskell-dev test --match "/Haskoin.Block/asert/"
     haskell-dev test --release     the same on the build that is released
+    haskell-dev test --no-build --stack-option=--nix
+                                   run the suite that `stack --nix build --test` built
     haskell-dev docs               build the Haddock documentation
 
 It works on the package of the git repository of the current directory, so
@@ -39,6 +41,11 @@ test    runs the test binary as several processes at once, each on its
         before a release or a deployment: a fault can show with
         optimisation only, as a value kept alive that the other build
         frees. The processes and their shares are the same.
+
+        With --no-build the tests are those of the suite already built,
+        found with `stack path`, as CI runs them after its own build
+        (stack-ci). Each --stack-option goes to every call of stack, as
+        --nix or --no-nix, which can change where the build is.
 
 docs    builds the documentation in a work folder of its own,
         .stack-work-docs, in about 15 seconds. `stack haddock` in the
@@ -159,10 +166,11 @@ def main():
     if args.command == "docs":
         sys.exit(docs(settings))
     work_dir = RELEASE_WORK_DIR if args.release else WORK_DIR
-    built = build_release() if args.release else build()
-    if built != 0:
-        sys.exit(built)
-    spec = test_binary(work_dir)
+    if not args.no_build:
+        built = build_release(args.stack_option) if args.release else build(args.stack_option)
+        if built != 0:
+            sys.exit(built)
+    spec = test_binary(work_dir, args.stack_option)
     seed = args.seed if args.seed is not None else random.randrange(1, 2**31)
     if args.match:
         sys.exit(run_in_one_process(spec, args.match, seed))
@@ -210,6 +218,18 @@ def arguments():
         "--release",
         action="store_true",
         help="test the build that is released, with optimisation, in the work folder %s" % RELEASE_WORK_DIR,
+    )
+    test.add_argument(
+        "--no-build",
+        action="store_true",
+        help="run the test suite as it was built last, without building it, as CI does after its own build",
+    )
+    test.add_argument(
+        "--stack-option",
+        action="append",
+        default=[],
+        metavar="OPTION",
+        help="an option of stack for every call of it, before the command, such as --stack-option=--nix",
     )
     commands.add_parser("docs", help="build the Haddock documentation in its own work folder, and check it")
     return parser.parse_args()
@@ -274,14 +294,16 @@ def matches_any(module, patterns):
 # build
 
 
-def build():
-    """Build the package and its tests with the development flags, and give the exit code of stack"""
-    return subprocess.call(["stack", "build"] + FAST_BUILD + ["--test", "--no-run-tests"])
+def build(options=()):
+    """Build the package and its tests with the development flags, and give the exit code of stack.
+    `options` go to stack before the command, as --nix."""
+    return subprocess.call(["stack"] + list(options) + ["build"] + FAST_BUILD + ["--test", "--no-run-tests"])
 
 
-def build_release():
+def build_release(options=()):
     """Build the package and its tests as `stack test` does, in a work folder apart, and give the exit code of stack"""
-    return subprocess.call(["stack", "--work-dir", RELEASE_WORK_DIR, "build", "--test", "--no-run-tests"])
+    command = ["stack"] + list(options) + ["--work-dir", RELEASE_WORK_DIR, "build", "--test", "--no-run-tests"]
+    return subprocess.call(command)
 
 
 # docs
@@ -644,9 +666,11 @@ def lines_with_bare_slash(lines):
 # test
 
 
-def test_binary(work_dir=WORK_DIR):
-    """The test binary of the build of a work folder. Run from the root of the repository, it finds its files."""
-    dist = subprocess.check_output(["stack", "--work-dir", work_dir, "path", "--dist-dir"], text=True).strip()
+def test_binary(work_dir=WORK_DIR, options=()):
+    """The test binary of the build of a work folder, with the options of stack of that build, as --nix: they
+    can change its place. Run from the root of the repository, it finds its files."""
+    command = ["stack"] + list(options) + ["--work-dir", work_dir, "path", "--dist-dir"]
+    dist = subprocess.check_output(command, text=True).strip()
     spec = os.path.join(dist, "build", TEST_SUITE, TEST_SUITE)
     if not os.path.exists(spec):
         sys.exit("haskell-dev: no test binary at %s: the tests must be one suite named %s" % (spec, TEST_SUITE))

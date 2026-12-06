@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# The steps of the build and the tests of the shared workflow haskell-stack.yml,
+# one command each, so that the workflow and its replica ci-local run the same
+# commands from one place.
+#
+#   stack-ci --nix|--no-nix STEP
+#
+# Run from the root of the package. Steps, in the order of a job:
+#
+#   apt           install the Ubuntu packages of $PACKAGES (words)
+#   nixpkgs       print the version of the <nixpkgs> of $NIX_PATH
+#   dependencies  build the dependencies of the package, its tests and, with
+#                 BENCH=true, its benchmarks
+#   package       build the package, its tests and its benchmarks, run nothing
+#   haddock       build the documentation of the package, without that of
+#                 the dependencies; compiles nothing again (Stack configures
+#                 the package again, and GHC finds every module up to date)
+#   tests         run the built test suite in several processes, one for each
+#                 processor at most: `haskell-dev test --no-build`
+#
+# The build is the one `stack build --test --haddock --no-haddock-deps` made in
+# one command before: in steps, so that each shows how long it takes.
+set -euo pipefail
+
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+
+usage() { echo "usage: stack-ci --nix|--no-nix apt|nixpkgs|dependencies|package|haddock|tests" >&2; exit 2; }
+
+[ $# -eq 2 ] || usage
+nix=$1
+case $nix in --nix|--no-nix) ;; *) usage ;; esac
+
+# --install-ghc: without Nix, Stack installs its own GHC, as no global one is set up
+install=()
+[ "$nix" = --no-nix ] && install=(--install-ghc)
+# the components of every build step, the same each time, so that Stack configures nothing again
+components=(--test)
+[ "${BENCH:-false}" = true ] && components+=(--bench --no-run-benchmarks)
+
+case $2 in
+  apt)
+    sudo apt-get update
+    # one package a word: the splitting is wanted
+    # shellcheck disable=SC2086
+    sudo apt-get install -y ${PACKAGES:-}
+    ;;
+  nixpkgs)
+    nix-instantiate --eval --json -E '(import <nixpkgs> {}).lib.version' | jq -r .
+    ;;
+  dependencies)
+    stack "$nix" build "${install[@]}" --only-dependencies "${components[@]}"
+    ;;
+  package)
+    stack "$nix" build "${install[@]}" "${components[@]}" --no-run-tests
+    ;;
+  haddock)
+    stack "$nix" build "${install[@]}" "${components[@]}" --no-run-tests --haddock --no-haddock-deps
+    ;;
+  tests)
+    python3 "$here/haskell-dev" test --no-build --stack-option="$nix"
+    ;;
+  *) usage ;;
+esac

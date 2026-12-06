@@ -13,7 +13,38 @@ job=$1
 export PATH="$HOME/.local/bin:$PATH"
 tools=.jprupp-tools
 
-step() { printf '\n##### %s\n' "$*"; }
+# Each step prints its start with the time of day, and the job ends with a
+# line of the seconds of each step, failed or not
+step_names=()
+step_seconds=()
+step_name=""
+step_began=0
+end_step() {
+  if [ -n "$step_name" ]; then
+    step_names+=("$step_name")
+    step_seconds+=($((SECONDS - step_began)))
+  fi
+  step_name=""
+}
+step() {
+  end_step
+  step_name="$*"
+  step_began=$SECONDS
+  printf '\n##### %s %s\n' "$(date +%T)" "$*"
+}
+seconds_per_step() {
+  local code=$? i line=""
+  end_step
+  for i in "${!step_names[@]}"; do
+    line+="${line:+, }${step_names[$i]} ${step_seconds[$i]}"
+  done
+  printf '\n##### %s job %s, seconds per step: %s\n' "$(date +%T)" "$job" "$line"
+  exit "$code"
+}
+trap seconds_per_step EXIT
+
+# The commands of the build and test steps, shared with the workflow
+ci() { "$tools/stack-ci" "$@"; }
 
 # "Set the environment": the NAME=value lines of the workflow input
 set_environment() {
@@ -35,11 +66,16 @@ setup_stack() {
   stack --version
 }
 
-# The flags of the build step, as the workflow composes them
-bench_flags() {
-  if [ "$BENCH" = true ]; then
-    echo "--bench --no-run-benchmarks"
-  fi
+# The build and test steps of both jobs, as the workflow has them
+build_and_test() {
+  step "Build the dependencies"
+  ci "$1" dependencies
+  step "Build the package"
+  ci "$1" package
+  step "Build the documentation"
+  ci "$1" haddock
+  step "Run the tests"
+  ci "$1" tests
 }
 
 reject_local_paths() {
@@ -56,10 +92,7 @@ job_os() {
   reject_local_paths
   if [ -n "$PACKAGES" ]; then
     step "Install system libraries"
-    sudo apt-get update
-    # one package a word: the splitting is wanted
-    # shellcheck disable=SC2086
-    sudo apt-get install -y $PACKAGES
+    ci --no-nix apt
   fi
   set_environment
   setup_stack
@@ -73,9 +106,7 @@ job_os() {
     step "Drop packages from git"
     "$tools/drop-git-deps" stack --no-nix
   fi
-  step "Build, test and build the documentation"
-  # shellcheck disable=SC2046
-  stack --no-nix build --install-ghc --test $(bench_flags) --haddock --no-haddock-deps
+  build_and_test --no-nix
   if [ "$DOCS" = true ]; then
     step "Check the documentation"
     python3 "$tools/haskell-dev" docs
@@ -109,7 +140,7 @@ job_nix() {
   nix --version
   set_environment
   step "Resolve the nixpkgs revision"
-  version=$(nix-instantiate --eval --json -E '(import <nixpkgs> {}).lib.version' | jq -r .)
+  version=$(ci --nix nixpkgs)
   echo "nixpkgs $version"
   setup_stack
   step "Drop cached Setup programs"
@@ -118,9 +149,7 @@ job_nix() {
     step "Drop packages from git"
     "$tools/drop-git-deps" stack --nix
   fi
-  step "Build, test and build the documentation"
-  # shellcheck disable=SC2046
-  stack --nix build --test $(bench_flags) --haddock --no-haddock-deps
+  build_and_test --nix
 }
 
 case $job in

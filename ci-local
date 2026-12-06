@@ -22,6 +22,7 @@
 #                     between runs, so Stack and Nix caches persist in it)
 #   --vm-cpus N       virtual processors of the machine (default 8)
 #   --vm-memory SIZE  its memory (default 12G)
+#   --serial          run the jobs one after the other, not at the same time
 #   --home DIR        where checkouts, caches, machines and logs live
 #                     (default: $XDG_CACHE_HOME/ci-local, or ~/.cache/ci-local)
 #
@@ -29,7 +30,9 @@
 # (ci-local.d/Containerfile, next to this script): Ubuntu 26.04, user
 # "runner" with sudo, and Podman inside, for tests that start containers. A job has its own Stack, Nix and
 # .stack-work caches under DIR/cache, kept between runs as actions/cache
-# would. One heavy job runs at a time: a lock serialises ci-local runs.
+# would. The os and nix jobs run at the same time, as on GitHub, each in its
+# own container or machine (--serial runs them one after the other); a lock
+# serialises whole runs of ci-local.
 #
 # Prints PASS or FAIL for each job, with the log of it. Exit status: 0 only
 # if every job passed.
@@ -48,6 +51,7 @@ job=all
 tools=https://github.com/jprupp/tools
 memory=16g
 vm=false
+serial=false
 vm_cpus=8
 vm_memory=12G
 extra_env=""
@@ -67,6 +71,7 @@ while [ $# -gt 0 ]; do
     --tools) tools=$2; shift 2 ;;
     --memory) memory=$2; shift 2 ;;
     --vm) vm=true; shift ;;
+    --serial) serial=true; shift ;;
     --vm-cpus) vm_cpus=$2; shift 2 ;;
     --vm-memory) vm_memory=$2; shift 2 ;;
     --home) home=$2; shift 2 ;;
@@ -82,7 +87,7 @@ case $source in /*|./*|../*) source=$(readlink -f "$source") ;; esac
 name=$(basename "${source%.git}")
 mkdir -p "$home/logs" "$home/cache" "$home/work"
 
-# One heavy build at a time, across runs of this script
+# One run of this script at a time: its jobs share the machine
 exec 9> "$home/lock"
 flock 9
 
@@ -248,7 +253,7 @@ run_job() {
     rev=$(git -C "$dir/src" rev-parse HEAD)
     echo "commit $rev"
     local cache=$home/cache/$name/$j
-    mkdir -p "$cache/stack" "$cache/nix" "$home/cache/containers"
+    mkdir -p "$cache/stack" "$cache/nix" "$cache/containers"
     local lines_base=${base:-$(git -C "$dir/src" rev-parse "$rev^")}
     if [ "$vm" = true ]; then
       run_in_vm "$j" "$dir/src" "$lines_base"
@@ -266,7 +271,7 @@ run_job() {
       -v "$files/steps:/steps:ro" \
       -v "$cache/stack:/home/runner/.stack" \
       -v "$cache/nix:/nix" \
-      -v "$home/cache/containers:/home/runner/.local/share/containers" \
+      -v "$cache/containers:/home/runner/.local/share/containers" \
       -e PACKAGES="$apt" -e BENCH="$bench" -e DOCS="$docs" -e LIMIT="$limit" \
       -e BASE="$lines_base" -e EXTRA_ENV="$extra_env" \
       -e GITHUB_ACTIONS=true -e CI=true \
@@ -294,8 +299,31 @@ trap kill_machines INT TERM
 jobs=$job
 [ "$job" = all ] && jobs="lines os nix"
 [ "$limit" -gt 0 ] || jobs=${jobs/lines/}
+# What the jobs share is made once, before they start
+if [ "$vm" = true ]; then
+  fetch_base_image || die "no base image"
+  make_key
+fi
 failed=0
-for j in $jobs; do
-  run_job "$j" || failed=1
-done
+# the line check takes seconds, and in a machine it would use the os job's
+case " $jobs " in
+  *" lines "*)
+    run_job lines || failed=1
+    jobs=${jobs/lines/}
+    ;;
+esac
+if [ "$serial" = true ]; then
+  for j in $jobs; do
+    run_job "$j" || failed=1
+  done
+else
+  pids=()
+  for j in $jobs; do
+    run_job "$j" &
+    pids+=($!)
+  done
+  for p in "${pids[@]}"; do
+    wait "$p" || failed=1
+  done
+fi
 exit $failed

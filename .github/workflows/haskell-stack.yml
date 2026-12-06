@@ -9,7 +9,8 @@ name: Haskell with Stack
 #       with:
 #         apt-packages: libsecp256k1-dev pkg-config
 #
-# It builds and tests the package twice with Stack:
+# It builds and tests the package twice with Stack, with the commands of
+# stack-ci, which ci-local runs too; the tests run in several processes:
 #
 # - os-libraries: against the C libraries that Ubuntu packages, as most users
 #   build it, with --no-nix;
@@ -108,11 +109,7 @@ jobs:
         if: inputs.apt-packages != ''
         env:
           PACKAGES: ${{ inputs.apt-packages }}
-        run: |
-          sudo apt-get update
-          # one package a word: the splitting is wanted
-          # shellcheck disable=SC2086
-          sudo apt-get install -y $PACKAGES
+        run: .jprupp-tools/stack-ci --no-nix apt
 
       - name: Set the environment
         if: inputs.env != ''
@@ -156,12 +153,28 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: .jprupp-tools/drop-git-deps stack --no-nix
 
-      - name: Build, test and build the documentation
+      # The build of `stack build --test --haddock --no-haddock-deps`, in
+      # steps that each show their time (stack-ci, shared with ci-local)
+      - name: Build the dependencies
         env:
-          BENCH: ${{ inputs.bench && '--bench --no-run-benchmarks' || '' }}
-        run: |
-          # shellcheck disable=SC2086
-          stack --no-nix build --install-ghc --test $BENCH --haddock --no-haddock-deps
+          BENCH: ${{ inputs.bench }}
+        run: .jprupp-tools/stack-ci --no-nix dependencies
+
+      - name: Build the package
+        env:
+          BENCH: ${{ inputs.bench }}
+        run: .jprupp-tools/stack-ci --no-nix package
+
+      - name: Build the documentation
+        env:
+          BENCH: ${{ inputs.bench }}
+        run: .jprupp-tools/stack-ci --no-nix haddock
+
+      # The built suite, in one process for each processor of the runner at most
+      # (haskell-dev test --no-build): in one process it took a quarter of
+      # an hour for some packages. The failures are printed at the end.
+      - name: Run the tests
+        run: .jprupp-tools/stack-ci --no-nix tests
 
       # In a work folder of its own, so in this job only
       - name: Check the documentation
@@ -202,7 +215,7 @@ jobs:
       - name: Resolve the nixpkgs revision
         id: nixpkgs
         run: |
-          version=$(nix-instantiate --eval --json -E '(import <nixpkgs> {}).lib.version' | jq -r .)
+          version=$(.jprupp-tools/stack-ci --nix nixpkgs)
           echo "nixpkgs $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -236,9 +249,25 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: .jprupp-tools/drop-git-deps stack --nix
 
-      - name: Build, test and build the documentation
+      # The build of `stack build --test --haddock --no-haddock-deps`, in
+      # steps that each show their time (stack-ci, shared with ci-local)
+      - name: Build the dependencies
         env:
-          BENCH: ${{ inputs.bench && '--bench --no-run-benchmarks' || '' }}
-        run: |
-          # shellcheck disable=SC2086
-          stack --nix build --test $BENCH --haddock --no-haddock-deps
+          BENCH: ${{ inputs.bench }}
+        run: .jprupp-tools/stack-ci --nix dependencies
+
+      - name: Build the package
+        env:
+          BENCH: ${{ inputs.bench }}
+        run: .jprupp-tools/stack-ci --nix package
+
+      - name: Build the documentation
+        env:
+          BENCH: ${{ inputs.bench }}
+        run: .jprupp-tools/stack-ci --nix haddock
+
+      # The built suite, in one process for each processor of the runner at most
+      # (haskell-dev test --no-build): in one process it took a quarter of
+      # an hour for some packages. The failures are printed at the end.
+      - name: Run the tests
+        run: .jprupp-tools/stack-ci --nix tests
