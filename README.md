@@ -188,10 +188,15 @@ a colon in a file name, so `stack upload --documentation` fails for such a
 package. The script leaves those directories out and uploads the archive
 itself. A package without internal libraries is uploaded unchanged.
 
-**Hackage account.** Read from `~/.stack/upload/credentials.json`, the file
-that `stack upload` saves when it asks for the account, or from
-`HACKAGE_USERNAME` and `HACKAGE_PASSWORD`. The password goes to curl on its
-standard input, never on a command line.
+**Hackage account.** The script asks for the username and the password at
+the terminal, the password without echo, before it tags anything, so a
+mistake stops the release before the tag exists. It asks nothing when
+`HACKAGE_USERNAME` and `HACKAGE_PASSWORD` are set, and stops when they are
+not and there is no terminal. It never reads a saved account
+(`~/.stack/upload/credentials.json`), and the password is not saved: set
+`save-hackage-creds: false` in `~/.stack/config.yaml` so that Stack does
+not save it either. The password goes to curl on its standard input, never
+on a command line.
 
 **Jobs.** `JOBS` sets how many packages Stack builds at once, 2 by default.
 
