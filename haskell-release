@@ -15,8 +15,8 @@
 #
 #  1. checks: on branch master, nothing uncommitted (untracked files
 #     included), local master the same commit as master on origin, a
-#     CHANGELOG entry for the version, and no tag v<version> yet, here or on
-#     origin;
+#     CHANGELOG entry for the version, and no tag v<version> on another
+#     commit, here or on origin;
 #  2. builds the package and runs its tests (the integration tests too, when
 #     Podman can run them);
 #  3. builds the source archive, which runs Cabal's check;
@@ -24,6 +24,14 @@
 #     documentation of the internal libraries (see below);
 #  5. tags the commit v<version> and pushes the tag to origin;
 #  6. uploads the package to Hackage, then its documentation.
+#
+# A release that stopped half way is run again and goes on from where it
+# stopped: a tag v<version> that is already on this commit, here or on
+# origin, is kept and not made again, and a version that Hackage already has
+# is not uploaded again, only its documentation. So a wrong password, which
+# Hackage refuses after the tag exists, costs a second run and nothing else.
+# A tag v<version> on another commit stops the release: that version was
+# released from other code, or the tag is a mistake to remove by hand.
 #
 # --dry-run stops after step 4 and says where the two archives are. The
 # checks of git (branch, nothing uncommitted, in step with origin) stop it
@@ -100,11 +108,28 @@ remote_head=$(git rev-parse origin/master)
 # the line or a space
 pattern="^## \\[?${version//./\\.}\\]?( |$)"
 grep -qE "$pattern" CHANGELOG.md 2> /dev/null || check_failed "CHANGELOG.md has no entry for $version"
-if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
-  check_failed "tag $tag exists already"
+# The tag of an earlier run of this release, here and on origin: on this
+# commit it is kept, on another it stops the release.
+tagged_here=false
+if here=$(git rev-parse -q --verify "refs/tags/$tag^{commit}"); then
+  if [ "$here" = "$local_head" ]; then
+    tagged_here=true
+    echo "release: tag $tag is on this commit already: kept"
+  else
+    check_failed "tag $tag exists already, on another commit (${here:0:8})"
+  fi
 fi
-if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
-  check_failed "tag $tag exists on origin already"
+# origin answers an annotated tag with two lines: the tag, then its commit
+# under the name of the tag followed by ^{}. A plain tag has the first only.
+tagged_origin=false
+there=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | sort -k2 | tail -n 1 | cut -f1)
+if [ -n "$there" ]; then
+  if [ "$there" = "$local_head" ]; then
+    tagged_origin=true
+    echo "release: tag $tag is on this commit on origin already: kept"
+  else
+    check_failed "tag $tag exists on origin already, on another commit (${there:0:8})"
+  fi
 fi
 
 # 2. build and test
@@ -156,8 +181,9 @@ if $dry_run; then
   exit 0
 fi
 
-# The Hackage account, asked for now so that a mistake stops the release
-# before the tag exists.
+# The Hackage account, asked for now so that a missing one stops the release
+# before the tag exists. Hackage checks the password only at the upload: a
+# wrong one stops the release there, and the next run goes on from the tag.
 if [ -z "${HACKAGE_USERNAME:-}" ] || [ -z "${HACKAGE_PASSWORD:-}" ]; then
   [ -t 0 ] || die "no terminal to ask for the Hackage account: set HACKAGE_USERNAME and HACKAGE_PASSWORD"
   read -rp "Hackage username: " HACKAGE_USERNAME
@@ -169,13 +195,22 @@ if [ -z "${HACKAGE_USERNAME:-}" ] || [ -z "${HACKAGE_PASSWORD:-}" ]; then
 fi
 export HACKAGE_USERNAME HACKAGE_PASSWORD
 
-# 5. tag
-git tag -a "$tag" -m "$name $version"
-git push origin "$tag"
+# 5. tag, unless an earlier run of this release made it
+$tagged_here || git tag -a "$tag" -m "$name $version"
+$tagged_origin || git push origin "$tag"
 
-# 6. Hackage. The curl configuration, with the password, goes to curl's
-# standard input.
-stack upload .
+# 6. Hackage, unless an earlier run of this release uploaded the package and
+# stopped at its documentation. Hackage answers 200 for a version it has.
+has_package=$(
+  curl -s -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' \
+    "https://hackage.haskell.org/package/$name-$version/$name.cabal"
+)
+if [ "$has_package" = 200 ]; then
+  echo "release: $name $version is on Hackage already: uploading its documentation only"
+else
+  stack upload .
+fi
+# The curl configuration, with the password, goes to curl's standard input.
 credentials() {
   python3 - <<'EOF'
 import json, os, sys

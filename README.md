@@ -169,14 +169,23 @@ everything else has worked:
 
 1. checks that the branch is `master`, that nothing is uncommitted (untracked
    files included), that `master` is the same commit here and on `origin`,
-   that `CHANGELOG.md` has an entry for the version, and that the tag
-   `v<version>` does not exist yet, here or on `origin`;
+   that `CHANGELOG.md` has an entry for the version, and that no tag
+   `v<version>` is on another commit, here or on `origin`;
 2. builds the package and runs its tests;
 3. builds the source archive, which runs Cabal's check;
 4. builds the documentation archive for Hackage, without the documentation
    of internal libraries;
 5. tags the commit `v<version>` and pushes the tag;
 6. uploads the package to Hackage, then its documentation.
+
+**A release that stopped half way** is run again, and goes on from where it
+stopped. A tag `v<version>` that is already on this commit, here or on
+`origin`, is kept and not made again; a version that Hackage already has is
+not uploaded again, only its documentation. Hackage checks the password at
+the upload, after the tag exists, so a wrong password costs a second run and
+nothing else. A tag `v<version>` on another commit stops the release: that
+version was released from other code, or the tag is a mistake to remove by
+hand.
 
 `haskell-release --dry-run` stops after step 4 and says where the two
 archives are. The checks of git still stop it; those of the version only
@@ -189,8 +198,7 @@ package. The script leaves those directories out and uploads the archive
 itself. A package without internal libraries is uploaded unchanged.
 
 **Hackage account.** The script asks for the username and the password at
-the terminal, the password without echo, before it tags anything, so a
-mistake stops the release before the tag exists. It asks nothing when
+the terminal, the password without echo, before it tags anything. It asks nothing when
 `HACKAGE_USERNAME` and `HACKAGE_PASSWORD` are set, and stops when they are
 not and there is no terminal. It never reads a saved account
 (`~/.stack/upload/credentials.json`), and the password is not saved: set
