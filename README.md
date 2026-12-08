@@ -281,8 +281,21 @@ ci-local --apt "libsecp256k1-dev pkg-config" --bench --docs \
 The options repeat the workflow's inputs (`--apt`, `--bench`, `--docs`,
 `--line-length`, `--env`); `--job os`, `nix` or `lines` runs one job, and
 `--commit` tests a commit other than `HEAD`. `ci-local --help` lists them
-all. It prints `PASS` or `FAIL` for each job, with its log, and exits with 0
-only if every job passed. Each step in a log starts with the time of day,
+all. A job of a package's own workflow, next to the call of the shared
+one, calls scripts of the package; `--job script` runs them in the same
+place, one step for each `--script`, from the root of the checkout, so
+that the logic stays in the package and is written once:
+
+```sh
+ci-local --vm --job script --script scripts/pod-test \
+  --script 'scripts/pod-test --system' ~/Source/haskoin-store
+```
+
+A script that needs systemd or `sudo`, as that one does, needs `--vm`:
+the container has neither systemd nor root's Podman.
+
+`ci-local` prints `PASS` or `FAIL` for each job, with its log, and exits
+with 0 only if every job passed. Each step in a log starts with the time of day,
 and a job ends with a line of the seconds of each step, such as
 `Build the dependencies 410, Build the package 220, Run the tests 95`.
 

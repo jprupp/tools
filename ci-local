@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Replay the jobs of the shared GitHub Actions workflow haskell-stack.yml of
-# jprupp/tools on this machine, in rootless Podman containers.
+# jprupp/tools on this machine, in rootless Podman containers or in virtual
+# machines, and the scripts that a package's own jobs call (--script).
 #
 #   ci-local [options] SOURCE
 #
@@ -13,7 +14,11 @@
 #   --docs            run the documentation check (docs-check: true)
 #   --line-length N   limit of the line check (default 0: no line check)
 #   --env "A=1"       a NAME=value for the build, repeatable (the env input)
-#   --job JOB         os, nix, lines or all (default all)
+#   --job JOB         os, nix, lines, script or all (default all: the first three)
+#   --script "CMD"    a command of the package to run from the root of its checkout,
+#                     repeatable: the steps of the job "script", for a job of the
+#                     package's own workflow, such as scripts/pod-test (each runs in
+#                     the machine of the os job; --vm for one that needs systemd)
 #   --tools SRC       checkout of jprupp/tools (default: its public URL)
 #   --memory SIZE     memory limit of each container (default 16g)
 #   --vm              run each job in a QEMU/KVM machine from the Ubuntu 26.04
@@ -55,6 +60,7 @@ serial=false
 vm_cpus=8
 vm_memory=12G
 extra_env=""
+scripts=""
 
 die() { echo "ci-local: $*" >&2; exit 2; }
 
@@ -68,6 +74,7 @@ while [ $# -gt 0 ]; do
     --line-length) limit=$2; shift 2 ;;
     --env) extra_env+="$2"$'\n'; shift 2 ;;
     --job) job=$2; shift 2 ;;
+    --script) scripts+="$2"$'\n'; shift 2 ;;
     --tools) tools=$2; shift 2 ;;
     --memory) memory=$2; shift 2 ;;
     --vm) vm=true; shift ;;
@@ -81,7 +88,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "${source:-}" ] || die "no SOURCE given (see --help)"
-case $job in os|nix|lines|all) ;; *) die "unknown job $job" ;; esac
+case $job in os|nix|lines|script|all) ;; *) die "unknown job $job" ;; esac
+[ "$job" != script ] || [ -n "$scripts" ] || die "the job script needs at least one --script"
 case $source in /*|./*|../*) source=$(readlink -f "$source") ;; esac
 
 name=$(basename "${source%.git}")
@@ -217,7 +225,7 @@ provision_vm() {
 # Run one job in the machine of its kind, on the checkout in $2
 run_in_vm() {
   local j=$1 src=$2 lines_base=$3 kind=$1 status
-  [ "$kind" = lines ] && kind=os
+  case $kind in lines|script) kind=os ;; esac
   fetch_base_image || return 1
   make_key
   make_overlay "$kind"
@@ -231,8 +239,9 @@ run_in_vm() {
   rsync -a -e "ssh ${ssh_opts[*]} -p $vm_port" "$files/steps/job.sh" runner@127.0.0.1:steps/
   # the settings of job.sh, quoted for the remote shell
   {
-    printf 'export PACKAGES=%q BENCH=%q DOCS=%q LIMIT=%q BASE=%q EXTRA_ENV=%q GITHUB_ACTIONS=true CI=true\n' \
-      "$apt" "$bench" "$docs" "$limit" "$lines_base" "$extra_env"
+    printf 'export PACKAGES=%q BENCH=%q DOCS=%q LIMIT=%q BASE=%q EXTRA_ENV=%q SCRIPTS=%q' \
+      "$apt" "$bench" "$docs" "$limit" "$lines_base" "$extra_env" "$scripts"
+    printf ' GITHUB_ACTIONS=true CI=true\n'
   } | vm_ssh 'cat > ~/steps/env.sh'
   vm_ssh 'cd ~/src && . ~/steps/env.sh && ~/steps/job.sh '"$j"
   status=$?
@@ -273,7 +282,7 @@ run_job() {
       -v "$cache/nix:/nix" \
       -v "$cache/containers:/home/runner/.local/share/containers" \
       -e PACKAGES="$apt" -e BENCH="$bench" -e DOCS="$docs" -e LIMIT="$limit" \
-      -e BASE="$lines_base" -e EXTRA_ENV="$extra_env" \
+      -e BASE="$lines_base" -e EXTRA_ENV="$extra_env" -e SCRIPTS="$scripts" \
       -e GITHUB_ACTIONS=true -e CI=true \
       ci-local-runner /steps/job.sh "$j"
   ) > "$log" 2>&1

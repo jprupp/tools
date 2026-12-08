@@ -3,10 +3,11 @@
 # runner container by ci-local, from the root of the checkout. Read the workflow
 # next to it: each block here names the step it replays.
 #
-#   job.sh os|nix|lines
+#   job.sh os|nix|lines|script
 #
 # Settings come from the environment: PACKAGES, BENCH (true or false), DOCS
-# (true or false), LIMIT, BASE, EXTRA_ENV (NAME=value a line).
+# (true or false), LIMIT, BASE, EXTRA_ENV (NAME=value a line), SCRIPTS (a
+# command a line, for the job script).
 set -euo pipefail
 
 job=$1
@@ -152,8 +153,21 @@ job_nix() {
   build_and_test --nix
 }
 
+# A job of the package's own workflow, which calls its own scripts: each
+# command of SCRIPTS is a step, run from the root of the checkout. The job
+# stops at the first that fails, as a workflow's steps do.
+job_script() {
+  local command
+  while IFS= read -r command; do
+    [ -n "$command" ] || continue
+    step "Run $command"
+    bash -c "$command"
+  done <<< "${SCRIPTS:-}"
+}
+
 case $job in
   lines) job_lines ;;
+  script) job_script ;;
   os) job_os ;;
   nix) job_nix ;;
   *) echo "job.sh: unknown job $job" >&2; exit 2 ;;
