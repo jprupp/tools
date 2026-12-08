@@ -9,18 +9,16 @@ name: Haskell with Stack
 #       with:
 #         apt-packages: libsecp256k1-dev pkg-config
 #
-# It builds and tests the package twice with Stack, with the commands of
-# stack-ci, which ci-local runs too; the tests run in several processes:
+# It builds and tests the package once with Stack, against the C libraries
+# that Ubuntu packages (--no-nix), as most users build it, with the commands
+# of stack-ci, which ci-local runs too; the tests run in several processes.
+# This is the only battery that runs on GitHub. What is heavier, or repeats
+# it in another setting (a build with Nix, an install of containers), is run
+# on one's own machine before a release, not here.
 #
-# - os-libraries: against the C libraries that Ubuntu packages, as most users
-#   build it, with --no-nix;
-# - nix: with --nix, so that GHC and the C libraries listed under "nix:" in
-#   stack.yaml come from nixpkgs, as on NixOS or with "stack --nix" locally.
-#
-# Both jobs also build the Haddock documentation, so broken markup fails CI,
-# and both first reject a stack.yaml that names a local path
-# (check-stack-paths). A package that needs more, such as tests against
-# nodes in containers, adds jobs of its own next to this one.
+# The job also builds the Haddock documentation, so broken markup fails CI,
+# and first rejects a stack.yaml that names a local path
+# (check-stack-paths).
 #
 # Two checks of the project rules are there for a package that asks: no
 # added line too long (check-long-lines), and no new problem of the
@@ -43,7 +41,7 @@ on:
         type: string
         default: ""
       timeout-minutes:
-        description: Longest run of each job
+        description: Longest run of the job
         type: number
         default: 120
       line-length:
@@ -176,98 +174,8 @@ jobs:
       - name: Run the tests
         run: .jprupp-tools/stack-ci --no-nix tests
 
-      # In a work folder of its own, so in this job only
+      # In a work folder of its own
       - name: Check the documentation
         if: inputs.docs-check
         run: python3 .jprupp-tools/haskell-dev docs
 
-  nix:
-    name: Stack with Nix
-    runs-on: ubuntu-26.04
-    timeout-minutes: ${{ inputs.timeout-minutes }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/checkout@v4
-        with:
-          repository: jprupp/tools
-          path: .jprupp-tools
-
-      - name: Reject local path dependencies
-        run: .jprupp-tools/check-stack-paths
-
-      # Stack runs the build inside nix-shell, which takes GHC and the
-      # libraries from <nixpkgs>; nix_path points that at nixos-unstable.
-      - name: Install Nix
-        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
-        with:
-          nix_path: nixpkgs=channel:nixos-unstable
-
-      - name: Set the environment
-        if: inputs.env != ''
-        env:
-          VARIABLES: ${{ inputs.env }}
-        run: printf '%s\n' "$VARIABLES" >> "$GITHUB_ENV"
-
-      # The cache is kept per release of nixpkgs: what Stack built against
-      # one release links to paths of the Nix store that the next one may
-      # not have.
-      - name: Resolve the nixpkgs revision
-        id: nixpkgs
-        run: |
-          version=$(.jprupp-tools/stack-ci --nix nixpkgs)
-          echo "nixpkgs $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Stack
-        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2
-        with:
-          enable-stack: true
-          stack-version: latest
-          stack-no-global: true
-
-      - name: Cache Stack
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.stack
-            .stack-work
-          key: "stack-nix-${{ runner.os }}-${{ steps.nixpkgs.outputs.version }}-\
-            ${{ hashFiles('stack.yaml', 'stack.yaml.lock', '**/package.yaml') }}"
-          restore-keys: stack-nix-${{ runner.os }}-${{ steps.nixpkgs.outputs.version }}-
-
-      # Stack names its compiled Setup programs by Cabal and GHC version
-      # only. A cache from an older nixos-unstable can hold one linked against
-      # Nix store paths that this runner does not have, and running it fails
-      # with "posix_spawnp: does not exist". Rebuilding them takes seconds.
-      - name: Drop cached Setup programs
-        run: rm -rf ~/.stack/setup-exe-cache
-
-      # as in the job with the OS libraries
-      - name: Drop packages from git
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: .jprupp-tools/drop-git-deps stack --nix
-
-      # The build of `stack build --test --haddock --no-haddock-deps`, in
-      # steps that each show their time (stack-ci, shared with ci-local)
-      - name: Build the dependencies
-        env:
-          BENCH: ${{ inputs.bench }}
-        run: .jprupp-tools/stack-ci --nix dependencies
-
-      - name: Build the package
-        env:
-          BENCH: ${{ inputs.bench }}
-        run: .jprupp-tools/stack-ci --nix package
-
-      - name: Build the documentation
-        env:
-          BENCH: ${{ inputs.bench }}
-        run: .jprupp-tools/stack-ci --nix haddock
-
-      # The built suite, in one process for each processor of the runner at most
-      # (haskell-dev test --no-build): in one process it took a quarter of
-      # an hour for some packages. The failures are printed at the end.
-      - name: Run the tests
-        run: .jprupp-tools/stack-ci --nix tests

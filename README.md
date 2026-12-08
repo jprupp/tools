@@ -295,13 +295,13 @@ places:
   container's user namespace mapped to yours: the script passes those flags.
 - **A QEMU/KVM machine** with `--vm`, from Ubuntu's cloud image checked
   against its published checksums. A GitHub runner is a virtual machine, so
-  this is the closer replica: Podman is not nested, and the Nix job uses the
-  multi-user daemon as the workflow's Nix action does. It needs `/dev/kvm`
+  this is the closer replica: Podman is not nested. It needs `/dev/kvm`
   for your user, `qemu-system-x86_64`, `qemu-img` and `genisoimage`, and no
   root. One machine per job kind is kept, so its caches persist.
 
-The `os` and `nix` jobs run at the same time, as on GitHub, each in its own
-container or machine; `--serial` runs them one after the other, for a
+The `nix` job builds and tests with `stack --nix`. The workflow no longer
+has it: it is a check for one's own machine. The `os` and `nix` jobs run at
+the same time, each in its own container or machine; `--serial` runs them one after the other, for a
 machine short of memory (two machines take `--vm-memory` each). Caches,
 machines, checkouts and logs live in `~/.cache/ci-local` (or `--home DIR`).
 Whole runs of `ci-local` wait for each other: a lock serialises them.
@@ -332,28 +332,29 @@ jobs:
       apt-packages: libsecp256k1-dev pkg-config
 ```
 
-It builds and tests the package twice with Stack: against the C libraries
-that Ubuntu packages, with `--no-nix`, and with `--nix`, so that GHC and the
-C libraries come from nixpkgs. Each job builds the dependencies, the package
-and its documentation in steps of their own, then runs the test suite in
-several processes, one for each processor of the runner at most
-(`stack-ci`). Under `--nix` the tests run outside `nix-shell`, with the
-`PATH` of the runner, so that tests that start Podman find it. Both jobs build the Haddock documentation, so
-broken markup fails CI, and both run `check-stack-paths` first. A cache
-restored from another `stack.yaml.lock` loses its packages from git first
-(`drop-git-deps`). The cache of the build with the OS libraries is kept per
-release of Ubuntu: the GHC that Stack installs is set up for the linker it
-finds, and one set up on 24.04 asks for `ld.gold`, which 26.04 does not
-install, so that Cabal then reports every C library as missing.
+It builds and tests the package once with Stack, against the C libraries
+that Ubuntu packages, with `--no-nix`. This is the only battery that runs
+on GitHub: what is heavier, or repeats it in another setting (a build with
+Nix, an install of containers), is run on one's own machine before a
+release. The job builds the dependencies, the package and its
+documentation in steps of their own, then runs the test suite in several
+processes, one for each processor of the runner at most (`stack-ci`). It
+builds the Haddock documentation, so broken markup fails CI, and runs
+`check-stack-paths` first. A cache restored from another `stack.yaml.lock`
+loses its packages from git first
+(`drop-git-deps`). The cache of the build is kept per release of Ubuntu:
+the GHC that Stack installs is set up for the linker it finds, and one set
+up on 24.04 asks for `ld.gold`, which 26.04 does not install, so that Cabal
+then reports every C library as missing.
 
 | Input | Default | What it is |
 | --- | --- | --- |
 | `apt-packages` | none | Ubuntu packages that the build with the OS libraries needs, separated by spaces |
 | `bench` | `false` | Compile the benchmarks too, without running them |
 | `env` | none | Environment of the build and the tests, one `NAME=value` a line |
-| `timeout-minutes` | `120` | Longest run of each job |
+| `timeout-minutes` | `120` | Longest run of the job |
 | `line-length` | `0` | Fail on an added line of this many characters or more (`check-long-lines`); `0`: no check |
-| `docs-check` | `false` | Run the documentation check of `haskell-dev` in the job with the OS libraries |
+| `docs-check` | `false` | Run the documentation check of `haskell-dev` after the tests |
 
 The two checks are for a package that keeps those rules. `line-length` runs
 as a job of its own, `No long line added`, which compares a pull request
@@ -368,10 +369,8 @@ actions of other parties than GitHub are pinned by commit, with their tag
 in a comment: a tag can be moved to other code, a commit cannot. Move a pin
 by hand to take a new release of such an action.
 
-A package that needs more, such as tests against nodes in containers, adds
-jobs of its own next to the call. Its checks are named `stack / Stack with
-OS libraries`, `stack / Stack with Nix` and, with `line-length`,
-`stack / No long line added`.
+Its checks are named `stack / Stack with OS libraries` and, with
+`line-length`, `stack / No long line added`.
 
 A change here reaches every package at its next run, since they call the
 workflow at `master`: run a package's CI by hand (`workflow_dispatch`) after
