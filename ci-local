@@ -28,6 +28,9 @@
 #   --vm-cpus N       virtual processors of the machine (default 8)
 #   --vm-memory SIZE  its memory (default 12G)
 #   --serial          run the jobs one after the other, not at the same time
+#   --follow          print each job's output on the terminal as it runs, as well
+#                     as to its log (with several jobs at once, each line starts
+#                     with the name of its job)
 #   --home DIR        where checkouts, caches, machines and logs live
 #                     (default: $XDG_CACHE_HOME/ci-local, or ~/.cache/ci-local)
 #
@@ -57,6 +60,7 @@ tools=https://github.com/jprupp/tools
 memory=16g
 vm=false
 serial=false
+follow=false
 vm_cpus=8
 vm_memory=12G
 extra_env=""
@@ -79,6 +83,7 @@ while [ $# -gt 0 ]; do
     --memory) memory=$2; shift 2 ;;
     --vm) vm=true; shift ;;
     --serial) serial=true; shift ;;
+    --follow) follow=true; shift ;;
     --vm-cpus) vm_cpus=$2; shift 2 ;;
     --vm-memory) vm_memory=$2; shift 2 ;;
     --home) home=$2; shift 2 ;;
@@ -135,7 +140,12 @@ fetch_base_image() {
   [ -f "$vmdir/base.img" ] && return 0
   mkdir -p "$vmdir"
   echo "downloading $base_image"
-  curl -sSfL "$base_url/$base_image" -o "$vmdir/base.img.part" || return 1
+  # silent unless the run is followed on a terminal, where the bar shows the progress
+  local quiet=(-sS)
+  if [ "$follow" = true ] && [ -t 2 ]; then
+    quiet=(--progress-bar)
+  fi
+  curl "${quiet[@]}" -fL "$base_url/$base_image" -o "$vmdir/base.img.part" || return 1
   local want got
   want=$(curl -sSfL "$base_url/SHA256SUMS" | awk -v f="*$base_image" '$2 == f { print $1 }')
   got=$(sha256sum "$vmdir/base.img.part" | awk '{ print $1 }')
@@ -249,6 +259,18 @@ run_in_vm() {
   return $status
 }
 
+# Write a job's output to its log, and with --follow to the terminal too
+keep_log() {
+  local log=$1 j=$2
+  if [ "$follow" != true ]; then
+    cat > "$log"
+  elif [ "$together" = true ]; then
+    tee "$log" | sed -u "s/^/$j | /"
+  else
+    tee "$log"
+  fi
+}
+
 run_job() {
   local j=$1
   local stamp log dir rev status start
@@ -285,8 +307,8 @@ run_job() {
       -e BASE="$lines_base" -e EXTRA_ENV="$extra_env" -e SCRIPTS="$scripts" \
       -e GITHUB_ACTIONS=true -e CI=true \
       ci-local-runner /steps/job.sh "$j"
-  ) > "$log" 2>&1
-  status=$?
+  ) 2>&1 | keep_log "$log" "$j"
+  status=${PIPESTATUS[0]}
   local secs=$(( $(date +%s) - start ))
   local verdict=PASS
   [ $status -eq 0 ] || verdict=FAIL
@@ -314,6 +336,8 @@ if [ "$vm" = true ]; then
   make_key
 fi
 failed=0
+# whether several jobs print at the same time, for --follow
+together=false
 # the line check takes seconds, and in a machine it would use the os job's
 case " $jobs " in
   *" lines "*)
@@ -326,6 +350,9 @@ if [ "$serial" = true ]; then
     run_job "$j" || failed=1
   done
 else
+  # shellcheck disable=SC2086
+  set -- $jobs
+  [ $# -gt 1 ] && together=true
   pids=()
   for j in $jobs; do
     run_job "$j" &

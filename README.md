@@ -299,6 +299,13 @@ with 0 only if every job passed. Each step in a log starts with the time of day,
 and a job ends with a line of the seconds of each step, such as
 `Build the dependencies 410, Build the package 220, Run the tests 95`.
 
+A job's output goes to its log and not to the terminal, so a run of
+several jobs stays readable. `--follow` prints it on the terminal as well,
+while it runs: with one job (`--job os`) it reads as the job's log on
+GitHub does, and with several at once each line starts with the name of
+its job. With `--vm` it also shows the progress of the first download of
+the Ubuntu image, which is otherwise silent.
+
 Each job runs on Ubuntu 26.04, as the workflow's runners do, in one of two
 places:
 
