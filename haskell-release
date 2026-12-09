@@ -3,7 +3,7 @@
 # of the git repository of the current directory, at the version in its
 # package.yaml.
 #
-#   haskell-release [--dry-run]
+#   haskell-release [--dry-run] [--again]
 #
 # It expects the layout of the packages of jprupp on GitHub: one package at
 # the root of the repository, described by package.yaml (hpack), built with
@@ -22,21 +22,66 @@
 #  3. builds the source archive, which runs Cabal's check;
 #  4. builds the documentation archive for Hackage and repacks it without the
 #     documentation of the internal libraries (see below);
-#  5. tags the commit v<version> and pushes the tag to origin;
-#  6. uploads the package to Hackage, then its documentation.
+#  5. runs the hooks of the repository in release.d/before-tag (see below);
+#  6. tags the commit v<version> and pushes the tag to origin;
+#  7. uploads the package to Hackage, then its documentation;
+#  8. runs the hooks of the repository in release.d/after-upload.
 #
 # A release that stopped half way is run again and goes on from where it
 # stopped: a tag v<version> that is already on this commit, here or on
-# origin, is kept and not made again, and a version that Hackage already has
-# is not uploaded again, only its documentation. So a wrong password, which
-# Hackage refuses after the tag exists, costs a second run and nothing else.
-# A tag v<version> on another commit stops the release: that version was
-# released from other code, or the tag is a mistake to remove by hand.
+# origin, is kept and not made again, a version that Hackage already has
+# is not uploaded again, only its documentation, and a hook that ended well
+# for this commit is not run again. So a wrong password, which Hackage
+# refuses after the tag exists, costs a second run and nothing else. A tag
+# v<version> on another commit stops the release: that version was released
+# from other code, or the tag is a mistake to remove by hand.
 #
-# --dry-run stops after step 4 and says where the two archives are. The
-# checks of git (branch, nothing uncommitted, in step with origin) stop it
-# too; the checks of the version only warn, so that it can be tried before
-# the version is bumped.
+# --dry-run stops after step 5 and says where the two archives are: it runs
+# the hooks of release.d/before-tag and no other. The checks of git (branch,
+# nothing uncommitted, in step with origin) stop it too; the checks of the
+# version only warn, so that it can be tried before the version is bumped.
+#
+# Hooks. A release of a package may be more than Hackage: tests too long for
+# every commit, packages of other kinds to build, sign and publish. Such
+# work belongs to the repository, as programs that run without this script
+# too, and this script only runs them in their place, so that one command
+# does the whole release, unattended once the Hackage account is typed. A
+# repository without the folder release.d releases as before.
+#
+#   release.d/before-tag/*     run after the archives are built and before
+#                              the tag exists: what must hold for the release
+#                              to happen (long tests, the builds of whatever
+#                              is published later, a check that the keys to
+#                              sign with are there). They publish nothing,
+#                              and do the same in a dry run. One that fails
+#                              stops the release with nothing published.
+#   release.d/after-upload/*   run after Hackage has the package and its
+#                              documentation: what publishes elsewhere.
+#
+# The hooks of a folder are its files, which must all be executable (notes go
+# in release.d itself), run one at a time in the order of their names (the
+# order of bytes: 10-tests before 20-packages), from the root of the
+# repository, with nothing on their standard input and without the Hackage
+# account in their environment. Each gets:
+#
+#   RELEASE_NAME, RELEASE_VERSION   the package and its version
+#   RELEASE_TAG                     the tag, v<version>
+#   RELEASE_COMMIT                  the commit released, in full
+#   RELEASE_SDIST                   the source archive that goes to Hackage
+#   RELEASE_WORK                    a folder for what the hooks hand to each
+#                                   other (a before-tag hook builds, an
+#                                   after-upload hook publishes), which stays
+#                                   between the runs of one release
+#
+# A hook that ended well is noted, for this package, version and commit,
+# under ${XDG_STATE_HOME:-~/.local/state}/haskell-release, and the next run
+# skips it: a release whose third after-upload hook failed is run again and
+# starts from that hook, without the hours of tests before it. So a hook
+# must stand being run twice (it is, after a failure), and a dry run on the
+# commit that is then released has done the before-tag hooks already.
+# --again forgets what is noted and runs every hook again. A hook must leave
+# the working tree as it found it: files it writes go to RELEASE_WORK, or
+# where git ignores them.
 #
 # Why the documentation is repacked: Cabal names the Hoogle file of an
 # internal library <package>:<library>.txt, such as
@@ -48,7 +93,8 @@
 # uploads the archive itself. A package without one is uploaded unchanged.
 #
 # The Hackage account comes from HACKAGE_USERNAME and HACKAGE_PASSWORD when
-# they are set; otherwise the script asks for both before it tags anything, and
+# they are set; otherwise the script asks for both at the start, before it
+# builds anything, and
 # the password, typed without echo, lives only in the memory of this run: it is
 # never saved (set save-hackage-creds: false in ~/.stack/config.yaml so that
 # stack does not save it either). It reaches `stack upload` through those two
@@ -63,14 +109,17 @@ cd "$root"
 [ -f package.yaml ] || { echo "release: no package.yaml in $root" >&2; exit 1; }
 
 dry_run=false
-case "${1:-}" in
-  --dry-run) dry_run=true ;;
-  "") ;;
-  *)
-    echo "usage: $0 [--dry-run]" >&2
-    exit 2
-    ;;
-esac
+again=false
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) dry_run=true ;;
+    --again) again=true ;;
+    *)
+      echo "usage: $0 [--dry-run] [--again]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 die() {
   echo "release: $*" >&2
@@ -132,6 +181,78 @@ if [ -n "$there" ]; then
   fi
 fi
 
+# The hooks of the repository, found now so that a file that cannot run
+# stops the release before anything is built: the names of the files of
+# release.d/STAGE, one per line, in the order of their bytes.
+hooks_of() {
+  local dir="release.d/$1" file
+  local LC_ALL=C
+  [ -d "$dir" ] || return 0
+  for file in "$dir"/*; do
+    [ -e "$file" ] || continue
+    if [ ! -f "$file" ] || [ ! -x "$file" ]; then
+      die "$file is not an executable file: every file of $dir is a hook (notes go in release.d)"
+    fi
+    printf '%s\n' "${file##*/}"
+  done
+}
+before_tag=$(hooks_of before-tag) || exit 1
+after_upload=$(hooks_of after-upload) || exit 1
+state="${XDG_STATE_HOME:-$HOME/.local/state}/haskell-release/$name-$version-${local_head:0:12}"
+if [ -n "$before_tag$after_upload" ]; then
+  echo "release: hooks before the tag: ${before_tag//$'\n'/, }"
+  echo "release: hooks after the upload: ${after_upload//$'\n'/, }"
+  if $again; then
+    rm -rf "$state/done"
+  fi
+  mkdir -p "$state/work"
+fi
+
+# Run the hooks of a stage that have not ended well yet for this commit.
+# The Hackage account stays out of their environment, and they read nothing:
+# a release runs unattended.
+run_hooks() {
+  local stage=$1 hook mark
+  while IFS= read -r hook; do
+    [ -n "$hook" ] || continue
+    mark="$state/done/$stage/$hook"
+    if [ -e "$mark" ]; then
+      echo "release: hook $stage/$hook ended well for this commit already: skipped"
+      continue
+    fi
+    echo "release: hook $stage/$hook"
+    env -u HACKAGE_USERNAME -u HACKAGE_PASSWORD \
+      RELEASE_NAME="$name" \
+      RELEASE_VERSION="$version" \
+      RELEASE_TAG="$tag" \
+      RELEASE_COMMIT="$local_head" \
+      RELEASE_SDIST="$sdist" \
+      RELEASE_WORK="$state/work" \
+      "release.d/$stage/$hook" < /dev/null \
+      || die "hook release.d/$stage/$hook failed: run the release again to go on from it"
+    mkdir -p "$state/done/$stage"
+    : > "$mark"
+  done <<< "$2"
+}
+
+# The Hackage account, asked for now, before the build and the hooks, which
+# may take hours: the rest of the release then runs unattended, and a missing
+# account stops it before the tag exists. Hackage checks the password only at
+# the upload: a wrong one stops the release there, and the next run goes on
+# from the tag. Until the upload the two are variables of this shell alone,
+# not of the programs it starts.
+if ! $dry_run; then
+  if [ -z "${HACKAGE_USERNAME:-}" ] || [ -z "${HACKAGE_PASSWORD:-}" ]; then
+    [ -t 0 ] || die "no terminal to ask for the Hackage account: set HACKAGE_USERNAME and HACKAGE_PASSWORD"
+    read -rp "Hackage username: " HACKAGE_USERNAME
+    read -rsp "Hackage password for $HACKAGE_USERNAME: " HACKAGE_PASSWORD
+    echo
+    if [ -z "$HACKAGE_USERNAME" ] || [ -z "$HACKAGE_PASSWORD" ]; then
+      die "no Hackage account given"
+    fi
+  fi
+fi
+
 # 2. build and test
 stack build --jobs "$jobs" --test --bench --no-run-benchmarks
 
@@ -172,6 +293,14 @@ if grep -q ':' < <(tar -tzf "$docs"); then
   die "the documentation archive still has a colon in a file name"
 fi
 
+# 5. the hooks before the tag. What they ran for hours on is what is tagged:
+# a hook that moved the branch or left a file in the tree stops the release.
+run_hooks before-tag "$before_tag"
+if [ -n "$before_tag" ]; then
+  [ "$(git rev-parse HEAD)" = "$local_head" ] || die "a hook moved HEAD from ${local_head:0:8}"
+  [ -z "$(git status --porcelain)" ] || die "a hook left changes or untracked files in the working tree"
+fi
+
 if $dry_run; then
   kept="$dist/$docs_name-hackage.tar.gz"
   cp "$docs" "$kept"
@@ -181,25 +310,14 @@ if $dry_run; then
   exit 0
 fi
 
-# The Hackage account, asked for now so that a missing one stops the release
-# before the tag exists. Hackage checks the password only at the upload: a
-# wrong one stops the release there, and the next run goes on from the tag.
-if [ -z "${HACKAGE_USERNAME:-}" ] || [ -z "${HACKAGE_PASSWORD:-}" ]; then
-  [ -t 0 ] || die "no terminal to ask for the Hackage account: set HACKAGE_USERNAME and HACKAGE_PASSWORD"
-  read -rp "Hackage username: " HACKAGE_USERNAME
-  read -rsp "Hackage password for $HACKAGE_USERNAME: " HACKAGE_PASSWORD
-  echo
-  if [ -z "$HACKAGE_USERNAME" ] || [ -z "$HACKAGE_PASSWORD" ]; then
-    die "no Hackage account given"
-  fi
-fi
+# the account reaches `stack upload` and curl only from here on
 export HACKAGE_USERNAME HACKAGE_PASSWORD
 
-# 5. tag, unless an earlier run of this release made it
+# 6. tag, unless an earlier run of this release made it
 $tagged_here || git tag -a "$tag" -m "$name $version"
 $tagged_origin || git push origin "$tag"
 
-# 6. Hackage, unless an earlier run of this release uploaded the package and
+# 7. Hackage, unless an earlier run of this release uploaded the package and
 # stopped at its documentation. Hackage answers 200 for a version it has.
 has_package=$(
   curl -s -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' \
@@ -232,3 +350,9 @@ status=$(
 )
 [ "$status" = 200 ] || die "Hackage answered $status to the documentation; the package is up"
 echo "release: $name $version is on Hackage with its documentation, tagged $tag"
+
+# 8. the hooks after the upload
+run_hooks after-upload "$after_upload"
+if [ -n "$after_upload" ]; then
+  echo "release: the hooks of release.d/after-upload are done"
+fi

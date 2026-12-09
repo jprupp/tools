@@ -175,21 +175,69 @@ everything else has worked:
 3. builds the source archive, which runs Cabal's check;
 4. builds the documentation archive for Hackage, without the documentation
    of internal libraries;
-5. tags the commit `v<version>` and pushes the tag;
-6. uploads the package to Hackage, then its documentation.
+5. runs the repository's hooks of `release.d/before-tag`, if it has any;
+6. tags the commit `v<version>` and pushes the tag;
+7. uploads the package to Hackage, then its documentation;
+8. runs the repository's hooks of `release.d/after-upload`.
 
 **A release that stopped half way** is run again, and goes on from where it
 stopped. A tag `v<version>` that is already on this commit, here or on
 `origin`, is kept and not made again; a version that Hackage already has is
-not uploaded again, only its documentation. Hackage checks the password at
+not uploaded again, only its documentation; a hook that ended well for this
+commit is not run again. Hackage checks the password at
 the upload, after the tag exists, so a wrong password costs a second run and
 nothing else. A tag `v<version>` on another commit stops the release: that
 version was released from other code, or the tag is a mistake to remove by
 hand.
 
-`haskell-release --dry-run` stops after step 4 and says where the two
-archives are. The checks of git still stop it; those of the version only
-warn, so that it can be tried before the version is bumped.
+`haskell-release --dry-run` stops after step 5 and says where the two
+archives are: it runs the hooks of `release.d/before-tag` and no other. The
+checks of git still stop it; those of the version only warn, so that it can
+be tried before the version is bumped.
+
+**Hooks.** A release of a package may be more than Hackage: tests too long
+for every commit, packages of other kinds to build, sign and publish. That
+work belongs to the repository, as programs that also run without this
+script; the script runs them in their place, so that one command does the
+whole release. A repository without a folder `release.d` releases as before.
+
+- `release.d/before-tag/*` run after the archives are built and before the
+  tag exists. They hold what must be true for the release to happen: long
+  tests, the builds of what is published later, a check that the keys to
+  sign with are there. They publish nothing, and do the same in a dry run.
+  One that fails stops the release with nothing published.
+- `release.d/after-upload/*` run after Hackage has the package and its
+  documentation. They publish elsewhere.
+
+Every file of those two folders is a hook and must be executable; notes go
+in `release.d` itself. A file that cannot run stops the release before
+anything is built. The hooks of a folder run one at a time, in the order of
+their names (`10-tests` before `20-packages`), from the root of the
+repository, with nothing on their standard input and without the Hackage
+account in their environment. Each gets:
+
+| Variable | What it holds |
+| --- | --- |
+| `RELEASE_NAME`, `RELEASE_VERSION` | the package and its version |
+| `RELEASE_TAG` | the tag, `v<version>` |
+| `RELEASE_COMMIT` | the commit released, in full |
+| `RELEASE_SDIST` | the source archive that goes to Hackage |
+| `RELEASE_WORK` | a folder that stays between the runs of one release |
+
+`RELEASE_WORK` is where hooks hand files to each other: a before-tag hook
+builds a package there, and an after-upload hook signs and publishes it.
+
+A hook that ended well is noted for this package, version and commit, under
+`~/.local/state/haskell-release` (or `$XDG_STATE_HOME`), and the next run
+skips it. So a release whose third after-upload hook failed is run again
+and starts from that hook, without the hours of tests before it; and a dry
+run on the commit that is then released has done the before-tag hooks
+already. A hook must therefore stand being run twice, which happens after
+it failed. `haskell-release --again` forgets what is noted and runs every
+hook again, for a hook whose result depends on something outside the
+commit. A hook must leave the working tree as it found it: what it writes
+goes to `RELEASE_WORK`, or where git ignores it. A hook that leaves a file
+in the tree, or moves the branch, stops the release before the tag.
 
 **Internal libraries.** Cabal names the Hoogle file of an internal library
 `<package>:<library>.txt`, and Hackage refuses a documentation archive with
@@ -198,7 +246,8 @@ package. The script leaves those directories out and uploads the archive
 itself. A package without internal libraries is uploaded unchanged.
 
 **Hackage account.** The script asks for the username and the password at
-the terminal, the password without echo, before it tags anything. It asks nothing when
+the terminal, the password without echo, at the start, before it builds anything: a
+release with hours of hooks then runs unattended. It asks nothing in a dry run, nor when
 `HACKAGE_USERNAME` and `HACKAGE_PASSWORD` are set, and stops when they are
 not and there is no terminal. It never reads a saved account
 (`~/.stack/upload/credentials.json`), and the password is not saved: set

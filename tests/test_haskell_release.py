@@ -1,5 +1,5 @@
 """Tests of haskell-release on a made-up package, with stand-ins for stack and curl: what a second run does after
-a release that stopped half way.
+a release that stopped half way, and the hooks of release.d.
 
 Run them from the root of the repository: python3 -m unittest discover -s tests
 """
@@ -79,6 +79,7 @@ class Release(unittest.TestCase):
             PATH=fakes + os.pathsep + os.environ["PATH"],
             FAKE_DIST=self.dist,
             FAKE_LOG=self.log,
+            XDG_STATE_HOME=os.path.join(root, "state"),
             HACKAGE_USERNAME="someone",
             HACKAGE_PASSWORD="secret",
         )
@@ -91,10 +92,20 @@ class Release(unittest.TestCase):
         git(self.repo, "commit", "-q", "--allow-empty", "-m", message)
         git(self.repo, "push", "-q", "origin", "master")
 
-    def release(self, **env):
+    def release(self, *args, **env):
         return subprocess.run(
-            ["bash", SCRIPT], cwd=self.repo, env=dict(self.env, **env), capture_output=True, text=True
+            ["bash", SCRIPT, *args], cwd=self.repo, env=dict(self.env, **env), capture_output=True, text=True
         )
+
+    def hook(self, stage, name, body, executable=True):
+        """A hook of release.d/STAGE that notes its name in the log, then runs BODY."""
+        folder = os.path.join(self.repo, "release.d", stage)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name)
+        with open(path, "w") as f:
+            f.write('#!/usr/bin/env bash\nset -eu\necho "%s/%s" >> "$FAKE_LOG"\n%s\n' % (stage, name, body))
+        if executable:
+            os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
 
     def logged(self):
         if not os.path.exists(self.log):
@@ -171,6 +182,116 @@ class Release(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("warning: tag v1.2.3 exists already, on another commit", done.stderr)
         self.assertEqual(self.logged(), [])
+
+    def test_hooks_run_in_order_around_the_tag_and_the_upload(self):
+        # the first notes whether the tag exists yet; the names say the order, not the order they were written in
+        self.hook("before-tag", "20-build", "")
+        self.hook("before-tag", "10-tests", 'git rev-parse -q --verify refs/tags/v1.2.3 >> "$FAKE_LOG" || true')
+        self.hook("after-upload", "10-publish", 'git rev-parse -q --verify refs/tags/v1.2.3 > /dev/null')
+        self.commit("hooks")
+        done = self.release()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(
+            self.logged(),
+            ["before-tag/10-tests", "before-tag/20-build", "upload as someone", "documentation",
+             "after-upload/10-publish"],
+        )
+
+    def test_a_hook_gets_the_release_and_not_the_account(self):
+        self.hook(
+            "before-tag",
+            "10-say",
+            'echo "$RELEASE_NAME $RELEASE_VERSION $RELEASE_TAG ${HACKAGE_PASSWORD:-none}" >> "$FAKE_LOG"\n'
+            '[ "$RELEASE_COMMIT" = "$(git rev-parse HEAD)" ]\n[ -f "$RELEASE_SDIST" ]\n[ -d "$RELEASE_WORK" ]\n'
+            "! read -r line",
+        )
+        self.commit("hooks")
+        done = self.release()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.logged()[:2], ["before-tag/10-say", "demo 1.2.3 v1.2.3 none"])
+
+    def test_a_failed_hook_before_the_tag_publishes_nothing_and_the_next_run_goes_on_from_it(self):
+        self.hook("before-tag", "10-tests", "")
+        self.hook("before-tag", "20-build", '[ "${FAKE_BUILD:-ok}" = ok ]')
+        self.hook("after-upload", "10-publish", "")
+        self.commit("hooks")
+        failed = self.release(FAKE_BUILD="broken")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("hook release.d/before-tag/20-build failed", failed.stderr)
+        self.assertEqual(git(self.repo, "tag", "-l"), "")
+        self.assertEqual(self.logged(), ["before-tag/10-tests", "before-tag/20-build"])
+        again = self.release()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("hook before-tag/10-tests ended well for this commit already: skipped", again.stdout)
+        self.assertEqual(
+            self.logged()[2:],
+            ["before-tag/20-build", "upload as someone", "documentation", "after-upload/10-publish"],
+        )
+
+    def test_a_failed_hook_after_the_upload_is_the_only_one_run_again(self):
+        self.hook("before-tag", "10-tests", "")
+        self.hook("after-upload", "10-cache", "")
+        self.hook("after-upload", "20-packages", '[ "${FAKE_PUBLISH:-ok}" = ok ]')
+        self.commit("hooks")
+        failed = self.release(FAKE_PUBLISH="broken")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(self.tag_on_origin(), git(self.repo, "rev-parse", "master"))
+        again = self.release(FAKE_HAS_PACKAGE="200")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(
+            self.logged(),
+            ["before-tag/10-tests", "upload as someone", "documentation", "after-upload/10-cache",
+             "after-upload/20-packages", "documentation", "after-upload/20-packages"],
+        )
+
+    def test_again_runs_every_hook_once_more(self):
+        self.hook("before-tag", "10-tests", "")
+        self.commit("hooks")
+        self.assertEqual(self.release("--dry-run").returncode, 0)
+        self.assertEqual(self.release("--dry-run").returncode, 0)
+        self.assertEqual(self.logged(), ["before-tag/10-tests"])
+        self.assertEqual(self.release("--dry-run", "--again").returncode, 0)
+        self.assertEqual(self.logged(), ["before-tag/10-tests", "before-tag/10-tests"])
+
+    def test_a_dry_run_runs_the_hooks_before_the_tag_alone_and_the_release_does_not_repeat_them(self):
+        self.hook("before-tag", "10-tests", "")
+        self.hook("after-upload", "10-publish", "")
+        self.commit("hooks")
+        dry = self.release("--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(self.logged(), ["before-tag/10-tests"])
+        self.assertEqual(git(self.repo, "tag", "-l"), "")
+        done = self.release()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(
+            self.logged(), ["before-tag/10-tests", "upload as someone", "documentation", "after-upload/10-publish"]
+        )
+
+    def test_a_new_commit_runs_the_hooks_again(self):
+        self.hook("before-tag", "10-tests", "")
+        self.commit("hooks")
+        self.assertEqual(self.release("--dry-run").returncode, 0)
+        self.commit("a fix")
+        self.assertEqual(self.release("--dry-run").returncode, 0)
+        self.assertEqual(self.logged(), ["before-tag/10-tests", "before-tag/10-tests"])
+
+    def test_a_file_that_cannot_run_stops_the_release_before_the_build(self):
+        self.hook("before-tag", "10-tests", "")
+        self.hook("after-upload", "notes.txt", "", executable=False)
+        self.commit("hooks")
+        done = self.release()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("release.d/after-upload/notes.txt is not an executable file", done.stderr)
+        self.assertEqual(self.logged(), [])
+
+    def test_a_hook_that_leaves_a_file_in_the_tree_stops_the_release_before_the_tag(self):
+        self.hook("before-tag", "10-tests", "touch left-behind")
+        self.commit("hooks")
+        done = self.release()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("a hook left changes or untracked files", done.stderr)
+        self.assertEqual(git(self.repo, "tag", "-l"), "")
+        self.assertEqual(self.logged(), ["before-tag/10-tests"])
 
 
 if __name__ == "__main__":
