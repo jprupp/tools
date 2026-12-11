@@ -80,6 +80,7 @@ class Release(unittest.TestCase):
             FAKE_DIST=self.dist,
             FAKE_LOG=self.log,
             XDG_STATE_HOME=os.path.join(root, "state"),
+            XDG_CONFIG_HOME=os.path.join(root, "config"),
             HACKAGE_USERNAME="someone",
             HACKAGE_PASSWORD="secret",
         )
@@ -244,6 +245,15 @@ class Release(unittest.TestCase):
         done = self.release(option)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("upload as the token abc", self.logged())
+
+    def test_the_account_file_of_the_configuration_folder_is_read_through_a_link(self):
+        kept = self.account('["hackage.haskell.org"]\ntoken = "linked"\n')[len("--account=") :]
+        folder = os.path.join(self.env["XDG_CONFIG_HOME"], "haskell-release")
+        os.makedirs(folder)
+        os.symlink(kept, os.path.join(folder, "hackage.toml"))
+        done = self.release()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("upload as the token linked", self.logged())
 
     def test_an_account_file_without_a_token_uploads_with_its_username_and_password(self):
         option = self.account('["hackage.haskell.org"]\nusername = "me"\npassword = "pw"\n')

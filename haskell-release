@@ -96,10 +96,11 @@
 # the archive that holds such a file, and any other file with a colon, then
 # uploads the archive itself. A package without one is uploaded unchanged.
 #
-# The Hackage account comes from the file named by --account=FILE when it is
-# given: strict TOML, a table ["hackage.haskell.org"] with `token` (an API
+# The Hackage account comes from a file when there is one: the file named by
+# --account=FILE, or else ${XDG_CONFIG_HOME:-~/.config}/haskell-release/hackage.toml
+# (which may be a link to a file kept elsewhere). It is strict TOML, a table ["hackage.haskell.org"] with `token` (an API
 # token of Hackage, preferred) or `username` and `password`. The file must be
-# readable by its owner alone. Without the option the account comes from
+# readable by its owner alone. Without a file the account comes from
 # HACKAGE_KEY (a token), or HACKAGE_USERNAME and HACKAGE_PASSWORD, when they
 # are set; otherwise the script asks for both at the start, before it
 # builds anything, and
@@ -267,9 +268,13 @@ if not isinstance(value, str):
 sys.stdout.write(value)
 PY
 }
+default_account=${XDG_CONFIG_HOME:-$HOME/.config}/haskell-release/hackage.toml
+if [ -z "$account_file" ] && [ -f "$default_account" ]; then
+  account_file=$default_account
+fi
 if [ -n "$account_file" ]; then
   [ -f "$account_file" ] || die "no account file $account_file"
-  mode=$(stat -c '%a' "$account_file")
+  mode=$(stat -L -c '%a' "$account_file")
   case "$mode" in
     600 | 400) ;;
     *) die "the account file is open to others (mode $mode): chmod 600 it" ;;

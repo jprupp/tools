@@ -279,8 +279,11 @@ the terminal, the password without echo, at the start, before it builds anything
 release with hours of hooks then runs unattended. It asks nothing in a dry run, nor when
 `HACKAGE_USERNAME` and `HACKAGE_PASSWORD` are set, or `HACKAGE_KEY` (an API
 token of Hackage), and stops when they are
-not and there is no terminal. With `--account=FILE` it reads the account
-from a file instead and asks nothing: strict TOML, a table
+not and there is no terminal. When the file
+`~/.config/haskell-release/hackage.toml` exists (under `XDG_CONFIG_HOME` when
+that is set; it may be a link to a file kept elsewhere), or `--account=FILE`
+names another, it reads the account from the file instead and asks nothing:
+strict TOML, a table
 `["hackage.haskell.org"]` with `token`, or `username` and `password` (the
 token wins when both are there). The file must be mode 600 or 400, or the
 release stops before it builds anything. It never reads Stack's saved account
