@@ -1,0 +1,88 @@
+name: Haskell with Nix
+
+# The CI of a Haskell package of jprupp whose flake has the outputs of
+# haskell-dev's Nix mode (README, "haskell-dev"): dev-tests, release-tests
+# and docs. Each package calls it from its own workflow:
+#
+#   jobs:
+#     nix:
+#       uses: jprupp/tools/.github/workflows/haskell-nix.yml@master
+#       with:
+#         docs-check: true
+#
+# It installs Nix, gives it the binary cache of the project beside
+# cache.nixos.org, and runs `haskell-dev test --nix`: Nix builds the
+# package's test program (its dependencies come from the caches) and
+# haskell-dev runs it in several processes, as on one's own machine. No
+# Stack and no Cabal.
+#
+# The cache is given to the Nix daemon in its own settings, so the flake's
+# nixConfig need not be trusted. Its key is the one that signs every file
+# of it; Nix refuses a file of the cache whose signature does not match.
+
+on:
+  workflow_call:
+    inputs:
+      env:
+        description: Environment of the build and the tests, one NAME=value a line
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Longest run of the job
+        type: number
+        default: 120
+      release:
+        description: Test the release-tests output (the release's optimisation) instead of dev-tests
+        type: boolean
+        default: false
+      docs-check:
+        description: Fail on a problem of the haskell-dev documentation check that known-doc-problems.txt lacks
+        type: boolean
+        default: false
+
+# The jobs read the repository and change nothing on GitHub
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    name: Nix
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The scripts of jprupp/tools, out of the way of the package. Nix sees
+      # only what git tracks, so the flake leaves this checkout out.
+      - uses: actions/checkout@v4
+        with:
+          repository: jprupp/tools
+          path: .jprupp-tools
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            extra-substituters = https://packages.haskoin.com/nix
+            extra-trusted-public-keys = packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=
+
+      - name: Set the environment
+        if: inputs.env != ''
+        env:
+          VARIABLES: ${{ inputs.env }}
+        run: printf '%s\n' "$VARIABLES" >> "$GITHUB_ENV"
+
+      # Built by Nix, run by haskell-dev: one process for each spec module,
+      # the failures printed at the end
+      - name: Build and run the tests
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          if [ "$RELEASE" = true ]; then
+            python3 .jprupp-tools/haskell-dev test --nix --release
+          else
+            python3 .jprupp-tools/haskell-dev test --nix
+          fi
+
+      - name: Check the documentation
+        if: inputs.docs-check
+        run: python3 .jprupp-tools/haskell-dev docs --nix

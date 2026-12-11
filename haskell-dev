@@ -9,12 +9,30 @@
     haskell-dev test --no-build --stack-option=--nix
                                    run the suite that `stack --nix build --test` built
     haskell-dev docs               build the Haddock documentation
+    haskell-dev test --nix         build with `nix build`, not Stack (also --stack)
 
 It works on the package of the git repository of the current directory, so
 one copy serves every package. It expects the layout of the packages of
 jprupp on GitHub: one package at the root of the repository, built with
 Stack, with the library in src, the programs in app, and the tests in one
 hspec suite named spec.
+
+It builds with one of two builders, the `builder` of haskell-dev.toml, or
+--nix or --stack for one run:
+
+stack   the default: the commands below, in the work folders of Stack.
+nix     `nix build` of three outputs of the flake of the package, the same
+        in every package (nix/haskell-dev.nix of the package says how they
+        are made): dev-tests, the test suites without optimisation, for
+        build and test; release-tests, with the optimisation of the
+        release, for test --release; docs, the Haddock pages and what
+        Haddock printed, for docs. Each result is linked in .haskell-dev,
+        and the tests run from there, outside Nix, as with Stack: most need
+        Podman or the network. Nix compiles the whole package again after
+        any change, where Stack compiles the modules that changed, and
+        dependencies come from the binary caches the machine trusts. Nix
+        sees only the files git knows: a new file must be added first (git
+        add -N is enough), and the run stops when one is not.
 
 This script is for work on the code. It changes nothing in what is
 released: `stack build`, `stack test` and `stack bench` still build the
@@ -113,6 +131,22 @@ SETTINGS_FILE = "haskell-dev.toml"
 # optional.
 KNOWN_DOCS_FILE = "known-doc-problems.txt"
 
+# The work folder of the Nix builder: a link to each output built, and the
+# times of the test runs
+NIX_WORK_DIR = ".haskell-dev"
+
+# The outputs of the flake of a package that the Nix builder builds
+DEV_TESTS, RELEASE_TESTS, DOCS = "dev-tests", "release-tests", "docs"
+
+# The files of the output docs: what Haddock printed, and the name and the
+# exposed modules of each package that the library was built against, as
+# `ghc-pkg field '*' name,exposed-modules` prints them
+HADDOCK_LOG = "haddock.log"
+GHC_PKG_FIELDS = "ghc-pkg-fields.txt"
+
+# The builders, the first the default
+BUILDERS = ("stack", "nix")
+
 # The settings, each a list of patterns for the names of modules, where *
 # stands for any text: "Haskoin.Block" is that one module, "*.Regtest.*"
 # every module with Regtest inside its name. A setting left out is empty.
@@ -137,7 +171,17 @@ NUMBER_SETTINGS = {
     # machine, so that one file serves a workstation and a small server.
     "test-jobs": "test_jobs",
 }
-Settings = collections.namedtuple("Settings", sorted(SETTINGS.values()) + sorted(NUMBER_SETTINGS.values()))
+# The settings that are one of a few words, the first of them the default
+CHOICE_SETTINGS = {
+    # What builds the package: Stack, or `nix build` of its flake
+    "builder": ("builder", BUILDERS),
+}
+Settings = collections.namedtuple(
+    "Settings",
+    sorted(SETTINGS.values())
+    + sorted(NUMBER_SETTINGS.values())
+    + sorted(field for field, _ in CHOICE_SETTINGS.values()),
+)
 
 # The start of the names GHC generates for a type that derives Generic.
 # Haddock has no place in a page for them either, in any package.
@@ -164,6 +208,13 @@ def main():
     args = arguments()
     os.chdir(repository_root())
     settings = read_settings()
+    builder = builder_of(args.builder, settings.builder)
+    if not os.path.exists(PROJECT_FILES[builder]):
+        sys.exit(
+            "haskell-dev: no %s at the root of the repository, for the builder %s" % (PROJECT_FILES[builder], builder)
+        )
+    if builder == "nix":
+        sys.exit(main_nix(args, settings))
     if args.command == "build":
         sys.exit(build())
     if args.command == "docs":
@@ -174,12 +225,25 @@ def main():
         if built != 0:
             sys.exit(built)
     spec = test_binary(work_dir, args.stack_option)
+    sys.exit(run_tests(args, settings, spec, os.path.join(work_dir, TIMES_NAME)))
+
+
+def run_tests(args, settings, spec, times_file):
+    """Run the tests that the arguments ask for with this test binary, and give the exit code"""
     seed = args.seed if args.seed is not None else random.randrange(1, 2**31)
     if args.match:
-        sys.exit(run_in_one_process(spec, args.match, seed))
-    times_file = os.path.join(work_dir, TIMES_NAME)
+        return run_in_one_process(spec, args.match, seed)
     jobs = jobs_of(args.jobs, settings.test_jobs, os.cpu_count() or 1)
-    sys.exit(test(spec, settings.slow_specs, args.names, jobs, seed, times_file))
+    return test(spec, settings.slow_specs, args.names, jobs, seed, times_file)
+
+
+# The file at the root of the repository that each builder needs
+PROJECT_FILES = {"stack": "stack.yaml", "nix": "flake.nix"}
+
+
+def builder_of(asked, setting):
+    """The builder of this run: the one of the flag --nix or --stack, or else that of the settings"""
+    return asked or setting
 
 
 def arguments():
@@ -188,8 +252,25 @@ def arguments():
         description="Build, test and document the Haskell package of this git repository, fast."
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("build", help="build the package and its tests, without optimisation")
-    test = commands.add_parser("test", help="build, then run the tests in several processes")
+    # the choice of the builder, an option of every command
+    common = argparse.ArgumentParser(add_help=False)
+    chosen = common.add_mutually_exclusive_group()
+    chosen.add_argument(
+        "--nix",
+        dest="builder",
+        action="store_const",
+        const="nix",
+        help="build with `nix build` of the flake, whatever the builder of %s" % SETTINGS_FILE,
+    )
+    chosen.add_argument(
+        "--stack",
+        dest="builder",
+        action="store_const",
+        const="stack",
+        help="build with Stack, whatever the builder of %s" % SETTINGS_FILE,
+    )
+    commands.add_parser("build", parents=[common], help="build the package and its tests, without optimisation")
+    test = commands.add_parser("test", parents=[common], help="build, then run the tests in several processes")
     test.add_argument(
         "names",
         nargs="*",
@@ -234,19 +315,18 @@ def arguments():
         metavar="OPTION",
         help="an option of stack for every call of it, before the command, such as --stack-option=--nix",
     )
-    commands.add_parser("docs", help="build the Haddock documentation in its own work folder, and check it")
+    commands.add_parser(
+        "docs", parents=[common], help="build the Haddock documentation in its own work folder, and check it"
+    )
     return parser.parse_args()
 
 
 def repository_root():
-    """The root of the git repository of the current directory, which holds the Stack project"""
+    """The root of the git repository of the current directory, which holds the package"""
     found = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if found.returncode != 0:
         sys.exit("haskell-dev: not in a git repository")
-    root = found.stdout.strip()
-    if not os.path.exists(os.path.join(root, "stack.yaml")):
-        sys.exit("haskell-dev: no stack.yaml in %s" % root)
-    return root
+    return found.stdout.strip()
 
 
 # The settings of a package
@@ -265,12 +345,16 @@ def read_settings():
 
 def settings_of(given):
     """The settings out of the content of the file. A name this script does not know is a mistake."""
-    names = list(SETTINGS) + list(NUMBER_SETTINGS)
+    names = list(SETTINGS) + list(NUMBER_SETTINGS) + list(CHOICE_SETTINGS)
     unknown = sorted(set(given) - set(names))
     if unknown:
         raise ValueError("no setting is named %s: there are %s" % (", ".join(unknown), ", ".join(names)))
     for name, value in given.items():
-        if name in NUMBER_SETTINGS:
+        if name in CHOICE_SETTINGS:
+            words = CHOICE_SETTINGS[name][1]
+            if value not in words:
+                raise ValueError("%s must be one of %s" % (name, ", ".join('"%s"' % word for word in words)))
+        elif name in NUMBER_SETTINGS:
             # a boolean is an int in Python, and no count
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError("%s must be a whole number of one or more, as 16" % name)
@@ -278,7 +362,8 @@ def settings_of(given):
             raise ValueError('%s must be a list of texts, as ["Haskoin.Block", "*.Regtest.*"]' % name)
     lists = {field: tuple(given.get(name, ())) for name, field in SETTINGS.items()}
     numbers = {field: given.get(name) for name, field in NUMBER_SETTINGS.items()}
-    return Settings(**lists, **numbers)
+    choices = {field: given.get(name, words[0]) for name, (field, words) in CHOICE_SETTINGS.items()}
+    return Settings(**lists, **numbers, **choices)
 
 
 def jobs_of(asked, setting, processors):
@@ -332,10 +417,13 @@ def docs(settings):
         sys.stdout.write(line)
         printed.append(line.rstrip("\n"))
     code = stack.wait()
-    return code if code != 0 else check_docs(printed, settings.generated_modules)
+    if code != 0:
+        return code
+    dist = subprocess.check_output(["stack", "--work-dir", DOCS_WORK_DIR, "path", "--dist-dir"], text=True).strip()
+    return check_docs(printed, settings.generated_modules, dist, dependency_modules)
 
 
-def check_docs(printed, generated):
+def check_docs(printed, generated, dist, dependencies):
     """Report what is wrong in the documentation of the package, and give 1 if anything is.
 
     Haddock prints hundreds of lines about the names of the dependencies,
@@ -350,11 +438,15 @@ def check_docs(printed, generated):
       space, as in (t'Name'): the page shows the letter;
     * a path written with plain slashes, as m/44'/0': the page shows the
       text between two slashes in italics, without the slashes.
+
+    `dist` is the folder that holds the pages, in doc/html, and
+    `dependencies` gives the modules of the dependencies, given the modules
+    of the package.
     """
     sources = source_files()
     problems = (
         haddock_warnings(printed, set(sources), generated)
-        + broken_links(pages_of(sources), imported_modules(sources) | dependency_modules(set(sources)))
+        + broken_links(pages_of(sources, dist), imported_modules(sources) | dependencies(set(sources)))
         + bare_slashes(sources)
     )
     print()
@@ -533,13 +625,13 @@ def module_of(page):
     return page[: -len(".html")].replace("-", ".")
 
 
-def pages_of(sources):
+def pages_of(sources, dist):
     """The page Haddock made for each module of the sources, read, by the name of its file.
 
-    Only these pages are read: the folder keeps the page of a module that
-    is gone. A module that Haddock made no page for is left out.
+    The pages are in doc/html of the folder `dist`. Only these pages are
+    read: the folder keeps the page of a module that is gone. A module that
+    Haddock made no page for is left out.
     """
-    dist = subprocess.check_output(["stack", "--work-dir", DOCS_WORK_DIR, "path", "--dist-dir"], text=True).strip()
     pages = {}
     for module in sources:
         for file in glob.glob(os.path.join(dist, "doc", "html", "*", page_of(module))):
@@ -578,7 +670,8 @@ def dependency_modules(own):
 
 
 def modules_of_packages(fields, packages):
-    """The exposed modules of these packages, in what `ghc-pkg field '*' name,exposed-modules` prints"""
+    """The exposed modules of these packages, or of every one with None, in what
+    `ghc-pkg field '*' name,exposed-modules` prints"""
     modules, package, field = set(), None, None
     for line in fields.splitlines():
         start = re.match(r"([\w-]+):\s*(.*)", line)
@@ -588,7 +681,7 @@ def modules_of_packages(fields, packages):
                 package, rest = rest.strip(), ""
         else:
             rest = line
-        if field == "exposed-modules" and package in packages:
+        if field == "exposed-modules" and (packages is None or package in packages):
             modules.update(word for word in re.split(r"[\s,]+", rest) if word)
     return modules
 
@@ -602,14 +695,17 @@ def broken_links(pages, known):
     is right: it leads to the page of that module where the documentation
     of the packages is built together, as on Hackage. A source need not
     import the module, as when a comment names the module of a dependency
-    that the package talks to.
+    that the package talks to. Under Nix the documentation of the
+    dependencies is installed, and Haddock links to it by a path into
+    another package: `${pkgroot}/...`, as ghc-pkg gives it, or an absolute
+    path. Those links are not checked, as links to other sites are not.
     """
     problems = []
     for name, page in sorted(pages.items()):
         for link in page.links:
             file, _, anchor = link.partition("#")
             target = file or name
-            if "://" in link or link.startswith(("../", "mailto:")):
+            if "://" in link or link.startswith(("../", "mailto:", "${pkgroot}", "/")):
                 continue
             if target not in pages and module_of(file) not in known:
                 problems.append(
@@ -877,6 +973,115 @@ def report(runs, listed, seconds, jobs, seed):
         print("To run a failure again, as the test binary says: haskell-dev test --seed %d --match PATTERN" % seed)
         return 1
     return 0
+
+
+# The Nix builder
+
+
+def main_nix(args, settings):
+    """Run a command with the Nix builder, and give its exit code"""
+    if args.command == "test" and args.stack_option:
+        sys.exit("haskell-dev: --stack-option is for the builder stack, and this run builds with Nix")
+    unknown = files_git_lacks()
+    if unknown:
+        sys.exit(
+            "haskell-dev: Nix builds only the files that git knows, and these are new to it:\n  %s\n"
+            "Add them first; git add -N is enough." % "\n  ".join(unknown)
+        )
+    hpack = generate_cabal_file()
+    if hpack != 0:
+        return hpack
+    if args.command == "build":
+        return nix_build(DEV_TESTS)[0]
+    if args.command == "docs":
+        return docs_nix(settings)
+    output = RELEASE_TESTS if args.release else DEV_TESTS
+    if args.no_build:
+        result = os.path.join(NIX_WORK_DIR, output)
+        if not os.path.exists(result):
+            sys.exit("haskell-dev: no %s built in %s: run haskell-dev without --no-build first" % (output, result))
+    else:
+        code, result = nix_build(output)
+        if code != 0:
+            return code
+    spec = os.path.realpath(os.path.join(result, "bin", TEST_SUITE))
+    if not os.path.exists(spec):
+        sys.exit("haskell-dev: the output %s of the flake has no bin/%s, the test suite" % (output, TEST_SUITE))
+    return run_tests(args, settings, spec, os.path.join(NIX_WORK_DIR, "%s-times.json" % output))
+
+
+def files_git_lacks():
+    """The sources of the package that git does not know and does not ignore, which Nix would not see.
+
+    A flake of a git repository holds only the files git knows. A new module
+    left out fails the build when something imports it; a new spec module is
+    worse, since hspec-discover finds none and its tests just do not run.
+    Other files are left alone: a file the build needs fails it, by name.
+    """
+    sources = ["*.hs", "*.hsc", "*.c", "*.h", "*.cabal", "package.yaml"]
+    command = ["git", "ls-files", "--others", "--exclude-standard", "--"] + sources
+    listed = subprocess.run(command, capture_output=True, text=True, check=True)
+    return [path for path in listed.stdout.splitlines() if path]
+
+
+def generate_cabal_file():
+    """Write the .cabal file again from package.yaml with hpack, as Stack does before each build, and give
+    the exit code of hpack. The flake builds from the .cabal file, which Stack alone keeps up to date.
+
+    hpack comes from the nixpkgs of the flake. It writes nothing when the
+    .cabal file is the one of package.yaml already.
+    """
+    if not os.path.exists("package.yaml"):
+        return 0
+    return subprocess.call(["nix", "run", "--inputs-from", ".", "nixpkgs#hpack", "--", "--silent"])
+
+
+def nix_build(output):
+    """Build an output of the flake of the package and link it in the work folder.
+
+    Give the exit code of Nix and the link. Nix prints the log of each
+    build as it goes, as Stack does. An output that the flake lacks is
+    named in a message of its own: every package that builds with Nix has
+    the three of nix/haskell-dev.nix.
+    """
+    os.makedirs(NIX_WORK_DIR, exist_ok=True)
+    link = os.path.join(NIX_WORK_DIR, output)
+    code = subprocess.call(["nix", "build", ".#" + output, "--out-link", link, "--print-build-logs"])
+    if code != 0 and not flake_has(output):
+        sys.exit(
+            "haskell-dev: the flake has no output %s for this system. A package that builds with Nix has the "
+            "outputs %s, %s and %s (nix/haskell-dev.nix of haskoin-store)" % (output, DEV_TESTS, RELEASE_TESTS, DOCS)
+        )
+    return code, link
+
+
+def flake_has(output):
+    """Whether the flake has a package of this name for the system of this machine"""
+    expression = "flake: builtins.hasAttr %s (flake.packages.${builtins.currentSystem} or {})" % json.dumps(output)
+    found = subprocess.run(
+        ["nix", "eval", "--impure", "--json", "--expr", "builtins.getFlake (toString ./.)", "--apply", expression],
+        capture_output=True,
+        text=True,
+    )
+    return found.returncode == 0 and found.stdout.strip() == "true"
+
+
+def docs_nix(settings):
+    """Build the output docs of the flake, show what Haddock printed, then check it.
+
+    Nix builds the pages again only when a source changed; what Haddock
+    printed is kept with them, so that the check is the same every time.
+    """
+    code, result = nix_build(DOCS)
+    if code != 0:
+        return code
+    with open(os.path.join(result, HADDOCK_LOG), errors="replace") as log:
+        printed = [line.rstrip("\n") for line in log]
+    print("\n".join(printed))
+    with open(os.path.join(result, GHC_PKG_FIELDS)) as fields:
+        modules = modules_of_packages(fields.read(), None)
+    pages = os.path.join(result, "share")  # share/doc/html/PACKAGE, as Cabal's dist/doc/html/PACKAGE
+    return check_docs(printed, settings.generated_modules, pages, lambda own: modules - own)
 
 
 if __name__ == "__main__":

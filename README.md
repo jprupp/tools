@@ -48,6 +48,7 @@ haskell-dev test --match "/Haskoin.Block/asert/"
 haskell-dev test --release           # the same tests on the build that is released
 haskell-dev test --no-build --stack-option=--nix   # the suite as built, no build
 haskell-dev docs                    # build the documentation and check it
+haskell-dev test --nix              # the same, built by Nix (below)
 ```
 
 - **`build`** compiles without optimisation, eight modules at a time: about
@@ -86,6 +87,30 @@ haskell-dev docs                    # build the documentation and check it
   `.stack-work-docs`, so that the build of `haskell-dev build` stays valid.
   Add that folder to `.gitignore`. Then it checks the documentation, and
   fails when the check finds something.
+
+**With Nix.** With `builder = "nix"` in `haskell-dev.toml`, or `--nix`
+on the command line, Nix builds and Stack is not used (`--stack` takes
+Stack back for one command). The package's `flake.nix` must have three
+outputs, the same in every package, which `nix/haskell-dev.nix` of
+haskoin-store and haskoin-core makes from the package:
+
+| Output (`packages.<system>.`) | What it is | Used by |
+| --- | --- | --- |
+| `dev-tests` | The test programs in `bin/`, built and not run, the package at `-O0` | `build`, `test` |
+| `release-tests` | The same at the optimisation of the release | `test --release` |
+| `docs` | The Haddock pages in `share/doc/html`, Haddock's output, every module of the build | `docs` |
+
+`haskell-dev` runs `nix build .#OUTPUT --out-link .haskell-dev/OUTPUT`
+(add `.haskell-dev/` to `.gitignore`), runs the test program from that
+link as with Stack, and checks the pages there; everything else is the
+same. When the flake lacks the output it says so and stops. Before a build
+it writes the `.cabal` file from `package.yaml` with nixpkgs' hpack, as
+Stack would, and it stops on a source file that git does not know: Nix
+sees only what git tracks, and a new spec module left out would just not
+run (`git add -N FILE` is enough). Nix builds the whole package again
+after any change, in its sandbox: slower than Stack for one changed
+module, but the same build on every machine and in CI, and the
+dependencies come from the binary caches instead of being compiled.
 
 **The documentation check.** Haddock prints hundreds of warnings about the
 names of the dependencies, whose documentation is not built here, and a
@@ -437,6 +462,14 @@ The workflow asks for a token that can only read the repository. The
 actions of other parties than GitHub are pinned by commit, with their tag
 in a comment: a tag can be moved to other code, a commit cannot. Move a pin
 by hand to take a new release of such an action.
+
+`.github/workflows/haskell-nix.yml` is the same with Nix, for a package
+whose flake has the outputs of `haskell-dev --nix`: it installs Nix, gives
+its daemon the binary cache of the project (`packages.haskoin.com/nix`,
+and the key that signs it), and runs `haskell-dev test --nix`, then
+`haskell-dev docs --nix` with `docs-check`. Its inputs are `env`,
+`timeout-minutes`, `docs-check` and `release` (test `release-tests`
+instead of `dev-tests`).
 
 Its checks are named `stack / Stack with OS libraries` and, with
 `line-length`, `stack / No long line added`.

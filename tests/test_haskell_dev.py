@@ -96,6 +96,12 @@ class ModulesOfPackages(unittest.TestCase):
             },
         )
 
+    def test_every_package_with_none(self):
+        # the Nix builder: every package of the build's databases is a dependency
+        named = dev.modules_of_packages(FIELDS, {"haskoin-node", "base", "haskoin-store", "other"})
+        self.assertEqual(dev.modules_of_packages(FIELDS, None), named)
+        self.assertIn("Other.Module", named)
+
 
 def page(links=(), anchors=()):
     """A page of the documentation with these links in its comments"""
@@ -108,6 +114,14 @@ class BrokenLinks(unittest.TestCase):
     def test_a_link_to_a_module_of_a_dependency(self):
         pages = {"Haskoin-Store-Web.html": page(["Haskoin-Node-Peer.html"])}
         self.assertEqual(dev.broken_links(pages, {"Haskoin.Node.Peer"}), [])
+
+    def test_a_link_into_the_installed_documentation_of_a_dependency(self):
+        # as Haddock writes them under Nix, where the dependencies have documentation
+        links = [
+            "${pkgroot}/../../../../x-ghc-doc/share/doc/ghc/html/libraries/base-4.21.3.0/Data-Maybe.html#t:Maybe",
+            "/nix/store/x-text-2.1.2-doc/share/doc/text-2.1.2/html/Data-Text.html#t:Text",
+        ]
+        self.assertEqual(dev.broken_links({"Haskoin-Store-Web.html": page(links)}, set()), [])
 
     def test_a_link_to_a_module_that_no_package_has(self):
         pages = {"Haskoin-Store-Web.html": page(["Haskoin-Store-Gone.html"])}
@@ -152,6 +166,37 @@ class SettingsOfAPackage(unittest.TestCase):
     def test_a_list_that_is_none(self):
         with self.assertRaisesRegex(ValueError, "slow-specs must be a list of texts"):
             dev.settings_of({"slow-specs": 3})
+
+
+class TheBuilder(unittest.TestCase):
+    def test_stack_without_a_setting(self):
+        self.assertEqual(dev.settings_of({}).builder, "stack")
+
+    def test_the_setting(self):
+        self.assertEqual(dev.settings_of({"builder": "nix"}).builder, "nix")
+
+    def test_a_builder_that_is_none(self):
+        for wrong in ("cabal", "", 1, ["nix"]):
+            with self.assertRaisesRegex(ValueError, 'builder must be one of "stack", "nix"'):
+                dev.settings_of({"builder": wrong})
+
+    def test_a_flag_wins_over_the_setting(self):
+        for command in (["build"], ["test", "Psbt"], ["docs"]):
+            for flag, setting, builder in (("--nix", "stack", "nix"), ("--stack", "nix", "stack")):
+                with mock.patch("sys.argv", ["haskell-dev"] + command + [flag]):
+                    args = dev.arguments()
+                self.assertEqual(dev.builder_of(args.builder, setting), builder)
+
+    def test_no_flag_takes_the_setting(self):
+        with mock.patch("sys.argv", ["haskell-dev", "test"]):
+            args = dev.arguments()
+        self.assertEqual(dev.builder_of(args.builder, "nix"), "nix")
+
+    def test_both_flags_are_a_mistake(self):
+        with mock.patch("sys.argv", ["haskell-dev", "build", "--nix", "--stack"]):
+            with mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    dev.arguments()
 
 
 class JobsOfATestRun(unittest.TestCase):
