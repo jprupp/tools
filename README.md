@@ -215,6 +215,10 @@ nothing else. A tag `v<version>` on another commit stops the release: that
 version was released from other code, or the tag is a mistake to remove by
 hand.
 
+`haskell-release --branch=NAME` releases from that branch where the steps
+say `master`: a branch that keeps an older line of versions alive, for a fix
+to a version that `master` has left behind. The branch must be on `origin`.
+
 `haskell-release --dry-run` stops after step 5 and says where the two
 archives are: it runs the hooks of `release.d/before-tag` and no other. The
 checks of git still stop it; those of the version only warn, so that it can

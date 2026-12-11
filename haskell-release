@@ -3,7 +3,7 @@
 # of the git repository of the current directory, at the version in its
 # package.yaml.
 #
-#   haskell-release [--dry-run] [--again]
+#   haskell-release [--dry-run] [--again] [--branch=NAME]
 #
 # It expects the layout of the packages of jprupp on GitHub: one package at
 # the root of the repository, described by package.yaml (hpack), built with
@@ -35,6 +35,10 @@
 # refuses after the tag exists, costs a second run and nothing else. A tag
 # v<version> on another commit stops the release: that version was released
 # from other code, or the tag is a mistake to remove by hand.
+#
+# --branch=NAME releases from that branch where the steps say master: a
+# branch that keeps an older line of versions alive, for a fix to a version
+# that master has left behind. The branch must be on origin, like master.
 #
 # --dry-run stops after step 5 and says where the two archives are: it runs
 # the hooks of release.d/before-tag and no other. The checks of git (branch,
@@ -110,12 +114,14 @@ cd "$root"
 
 dry_run=false
 again=false
+release_branch=master
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
     --again) again=true ;;
+    --branch=?*) release_branch=${arg#--branch=} ;;
     *)
-      echo "usage: $0 [--dry-run] [--again]" >&2
+      echo "usage: $0 [--dry-run] [--again] [--branch=NAME]" >&2
       exit 2
       ;;
   esac
@@ -146,13 +152,15 @@ echo "release: $name $version"
 
 # 1. checks
 branch=$(git symbolic-ref -q --short HEAD || true)
-[ "$branch" = master ] || die "not on master (on ${branch:-a detached HEAD})"
+[ "$branch" = "$release_branch" ] \
+  || die "not on $release_branch (on ${branch:-a detached HEAD})"
 [ -z "$(git status --porcelain)" ] || die "uncommitted changes or untracked files"
-git fetch -q origin master
-local_head=$(git rev-parse master)
-remote_head=$(git rev-parse origin/master)
+git fetch -q origin "$release_branch" \
+  || die "origin has no branch $release_branch: push it first"
+local_head=$(git rev-parse "$release_branch")
+remote_head=$(git rev-parse "origin/$release_branch")
 [ "$local_head" = "$remote_head" ] \
-  || die "master is ${local_head:0:8} here and ${remote_head:0:8} on origin: pull or push first"
+  || die "$release_branch is ${local_head:0:8} here and ${remote_head:0:8} on origin: pull or push first"
 # the version, its dots taken literally, in brackets or not, then the end of
 # the line or a space
 pattern="^## \\[?${version//./\\.}\\]?( |$)"

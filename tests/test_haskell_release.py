@@ -122,6 +122,41 @@ class Release(unittest.TestCase):
         self.assertEqual(self.tag_on_origin(), git(self.repo, "rev-parse", "master"))
         self.assertEqual(self.logged(), ["upload as someone", "documentation"])
 
+    def test_a_branch_other_than_master_stops_the_release(self):
+        git(self.repo, "checkout", "-q", "-b", "old-line")
+        git(self.repo, "push", "-q", "origin", "old-line")
+        done = self.release()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("not on master (on old-line)", done.stderr)
+        self.assertEqual(self.logged(), [])
+
+    def test_a_named_branch_is_released_in_the_place_of_master(self):
+        git(self.repo, "checkout", "-q", "-b", "old-line")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "a fix of the old line")
+        git(self.repo, "push", "-q", "origin", "old-line")
+        done = self.release("--branch=old-line")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.tag_on_origin(), git(self.repo, "rev-parse", "old-line"))
+        self.assertNotEqual(self.tag_on_origin(), git(self.repo, "rev-parse", "master"))
+        self.assertEqual(self.logged(), ["upload as someone", "documentation"])
+
+    def test_a_named_branch_ahead_of_origin_stops_the_release(self):
+        git(self.repo, "checkout", "-q", "-b", "old-line")
+        git(self.repo, "push", "-q", "origin", "old-line")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "not pushed")
+        done = self.release("--branch=old-line")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("old-line is", done.stderr)
+        self.assertIn("pull or push first", done.stderr)
+        self.assertEqual(self.logged(), [])
+
+    def test_a_named_branch_that_origin_lacks_stops_the_release(self):
+        git(self.repo, "checkout", "-q", "-b", "old-line")
+        done = self.release("--branch=old-line")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("origin has no branch old-line", done.stderr)
+        self.assertEqual(self.logged(), [])
+
     def test_a_run_after_a_refused_account_goes_on_from_the_tag(self):
         refused = self.release(FAKE_UPLOAD="refused")
         self.assertNotEqual(refused.returncode, 0)
