@@ -96,12 +96,16 @@
 # the archive that holds such a file, and any other file with a colon, then
 # uploads the archive itself. A package without one is uploaded unchanged.
 #
-# The Hackage account comes from HACKAGE_USERNAME and HACKAGE_PASSWORD when
-# they are set; otherwise the script asks for both at the start, before it
+# The Hackage account comes from the file named by --account=FILE when it is
+# given: strict TOML, a table ["hackage.haskell.org"] with `token` (an API
+# token of Hackage, preferred) or `username` and `password`. The file must be
+# readable by its owner alone. Without the option the account comes from
+# HACKAGE_KEY (a token), or HACKAGE_USERNAME and HACKAGE_PASSWORD, when they
+# are set; otherwise the script asks for both at the start, before it
 # builds anything, and
 # the password, typed without echo, lives only in the memory of this run: it is
 # never saved (set save-hackage-creds: false in ~/.stack/config.yaml so that
-# stack does not save it either). It reaches `stack upload` through those two
+# stack does not save it either). It reaches `stack upload` through those
 # variables and curl on its standard input, never on a command line.
 #
 # JOBS sets how many packages stack builds at once (2 by default).
@@ -115,13 +119,15 @@ cd "$root"
 dry_run=false
 again=false
 release_branch=master
+account_file=
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
     --again) again=true ;;
     --branch=?*) release_branch=${arg#--branch=} ;;
+    --account=?*) account_file=${arg#--account=} ;;
     *)
-      echo "usage: $0 [--dry-run] [--again] [--branch=NAME]" >&2
+      echo "usage: $0 [--dry-run] [--again] [--branch=NAME] [--account=FILE]" >&2
       exit 2
       ;;
   esac
@@ -229,7 +235,7 @@ run_hooks() {
       continue
     fi
     echo "release: hook $stage/$hook"
-    env -u HACKAGE_USERNAME -u HACKAGE_PASSWORD \
+    env -u HACKAGE_USERNAME -u HACKAGE_PASSWORD -u HACKAGE_KEY \
       RELEASE_NAME="$name" \
       RELEASE_VERSION="$version" \
       RELEASE_TAG="$tag" \
@@ -249,7 +255,36 @@ run_hooks() {
 # the upload: a wrong one stops the release there, and the next run goes on
 # from the tag. Until the upload the two are variables of this shell alone,
 # not of the programs it starts.
-if ! $dry_run; then
+# One field of the account file, on standard output; nothing when absent.
+account_field() {
+  python3 -I - "$account_file" "$1" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    table = tomllib.load(f).get("hackage.haskell.org", {})
+value = table.get(sys.argv[2], "")
+if not isinstance(value, str):
+    sys.exit("release: the account file's %s is not a string" % sys.argv[2])
+sys.stdout.write(value)
+PY
+}
+if [ -n "$account_file" ]; then
+  [ -f "$account_file" ] || die "no account file $account_file"
+  mode=$(stat -c '%a' "$account_file")
+  case "$mode" in
+    600 | 400) ;;
+    *) die "the account file is open to others (mode $mode): chmod 600 it" ;;
+  esac
+  unset HACKAGE_USERNAME HACKAGE_PASSWORD HACKAGE_KEY
+  HACKAGE_KEY=$(account_field token) || exit 1
+  if [ -z "$HACKAGE_KEY" ]; then
+    unset HACKAGE_KEY
+    HACKAGE_USERNAME=$(account_field username) || exit 1
+    HACKAGE_PASSWORD=$(account_field password) || exit 1
+    if [ -z "$HACKAGE_USERNAME" ] || [ -z "$HACKAGE_PASSWORD" ]; then
+      die "the account file has neither a token nor a username and password"
+    fi
+  fi
+elif ! $dry_run && [ -z "${HACKAGE_KEY:-}" ]; then
   if [ -z "${HACKAGE_USERNAME:-}" ] || [ -z "${HACKAGE_PASSWORD:-}" ]; then
     [ -t 0 ] || die "no terminal to ask for the Hackage account: set HACKAGE_USERNAME and HACKAGE_PASSWORD"
     read -rp "Hackage username: " HACKAGE_USERNAME
@@ -319,7 +354,12 @@ if $dry_run; then
 fi
 
 # the account reaches `stack upload` and curl only from here on
-export HACKAGE_USERNAME HACKAGE_PASSWORD
+if [ -n "${HACKAGE_KEY:-}" ]; then
+  unset HACKAGE_USERNAME HACKAGE_PASSWORD
+  export HACKAGE_KEY
+else
+  export HACKAGE_USERNAME HACKAGE_PASSWORD
+fi
 
 # 6. tag, unless an earlier run of this release made it
 $tagged_here || git tag -a "$tag" -m "$name $version"
@@ -340,6 +380,10 @@ fi
 credentials() {
   python3 - <<'EOF'
 import json, os, sys
+key = os.environ.get("HACKAGE_KEY")
+if key:
+    print('header = "Authorization: X-ApiKey %s"' % key.replace("\\", "\\\\").replace('"', '\\"'))
+    sys.exit(0)
 user = os.environ.get("HACKAGE_USERNAME")
 password = os.environ.get("HACKAGE_PASSWORD")
 if not (user and password):

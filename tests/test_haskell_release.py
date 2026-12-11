@@ -26,7 +26,7 @@ case "$1" in
     tar -czf "$FAKE_DIST/demo-1.2.3-docs.tar.gz" -C "$FAKE_DIST" demo-1.2.3-docs
     ;;
   upload)
-    echo "upload as $HACKAGE_USERNAME" >> "$FAKE_LOG"
+    echo "upload as ${HACKAGE_USERNAME:-the token ${HACKAGE_KEY:-}}" >> "$FAKE_LOG"
     [ "${FAKE_UPLOAD:-ok}" = ok ] || { echo "stack: Hackage refused the account" >&2; exit 1; }
     ;;
 esac
@@ -231,6 +231,32 @@ class Release(unittest.TestCase):
             ["before-tag/10-tests", "before-tag/20-build", "upload as someone", "documentation",
              "after-upload/10-publish"],
         )
+
+    def account(self, text, mode=0o600):
+        path = os.path.join(self.tmp.name, "hackage.toml")
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, mode)
+        return "--account=" + path
+
+    def test_an_account_file_with_a_token_uploads_with_the_token_alone(self):
+        option = self.account('["hackage.haskell.org"]\nusername = "me"\ntoken = "abc"\npassword = "pw"\n')
+        done = self.release(option)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("upload as the token abc", self.logged())
+
+    def test_an_account_file_without_a_token_uploads_with_its_username_and_password(self):
+        option = self.account('["hackage.haskell.org"]\nusername = "me"\npassword = "pw"\n')
+        done = self.release(option)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("upload as me", self.logged())
+
+    def test_an_account_file_open_to_others_stops_the_release_before_anything(self):
+        option = self.account('["hackage.haskell.org"]\ntoken = "abc"\n', 0o644)
+        done = self.release(option)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("open to others", done.stderr)
+        self.assertEqual(self.logged(), [])
 
     def test_a_hook_gets_the_release_and_not_the_account(self):
         self.hook(

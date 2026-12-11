@@ -277,8 +277,13 @@ itself. A package without internal libraries is uploaded unchanged.
 **Hackage account.** The script asks for the username and the password at
 the terminal, the password without echo, at the start, before it builds anything: a
 release with hours of hooks then runs unattended. It asks nothing in a dry run, nor when
-`HACKAGE_USERNAME` and `HACKAGE_PASSWORD` are set, and stops when they are
-not and there is no terminal. It never reads a saved account
+`HACKAGE_USERNAME` and `HACKAGE_PASSWORD` are set, or `HACKAGE_KEY` (an API
+token of Hackage), and stops when they are
+not and there is no terminal. With `--account=FILE` it reads the account
+from a file instead and asks nothing: strict TOML, a table
+`["hackage.haskell.org"]` with `token`, or `username` and `password` (the
+token wins when both are there). The file must be mode 600 or 400, or the
+release stops before it builds anything. It never reads Stack's saved account
 (`~/.stack/upload/credentials.json`), and the password is not saved: set
 `save-hackage-creds: false` in `~/.stack/config.yaml` so that Stack does
 not save it either. The password goes to curl on its standard input, never
