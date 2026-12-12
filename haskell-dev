@@ -6,21 +6,22 @@
     haskell-dev test Psbt Block    run the specs whose module name has a word
     haskell-dev test --match "/Haskoin.Block/asert/"
     haskell-dev test --release     the same on the build that is released
-    haskell-dev test --stack --no-build --stack-option=--nix
+    haskell-dev test --no-build --stack-option=--nix
                                    run the suite that `stack --nix build --test` built
     haskell-dev docs               build the Haddock documentation
-    haskell-dev test --stack       build with Stack, not `nix build` (--nix is the default)
+    haskell-dev test --nix         build with `nix build`, not Stack (also --stack)
 
 It works on the package of the git repository of the current directory, so
 one copy serves every package. It expects the layout of the packages of
 jprupp on GitHub: one package at the root of the repository, built with
-Nix (and Stack), with the library in src, the programs in app, and the tests in one
+Stack, with the library in src, the programs in app, and the tests in one
 hspec suite named spec.
 
 It builds with one of two builders, the `builder` of haskell-dev.toml, or
 --nix or --stack for one run:
 
-nix     the default: `nix build` of three outputs of the flake of the package, the same
+stack   the default: the commands below, in the work folders of Stack.
+nix     `nix build` of three outputs of the flake of the package, the same
         in every package (nix/haskell-dev.nix of the package says how they
         are made): dev-tests, the test suites without optimisation, for
         build and test; release-tests, with the optimisation of the
@@ -32,8 +33,6 @@ nix     the default: `nix build` of three outputs of the flake of the package, t
         dependencies come from the binary caches the machine trusts. Nix
         sees only the files git knows: a new file must be added first (git
         add -N is enough), and the run stops when one is not.
-stack   the commands below, in the work folders of Stack. Stack and Cabal
-        are tested before a release; day-to-day work uses Nix.
 
 This script is for work on the code. It changes nothing in what is
 released: `stack build`, `stack test` and `stack bench` still build the
@@ -146,7 +145,7 @@ HADDOCK_LOG = "haddock.log"
 GHC_PKG_FIELDS = "ghc-pkg-fields.txt"
 
 # The builders, the first the default
-BUILDERS = ("nix", "stack")
+BUILDERS = ("stack", "nix")
 
 # The settings, each a list of patterns for the names of modules, where *
 # stands for any text: "Haskoin.Block" is that one module, "*.Regtest.*"

@@ -34,8 +34,7 @@ in `app`, and the tests in one [hspec](https://hspec.github.io/) suite named
 
 The loop of work on the code: build, test, and check the documentation, each
 much faster than the plain Stack command. It is for the time between two
-commits, and builds with Nix by default; Stack and Cabal are tested before a
-release. It changes nothing in what is released: `stack build`, `stack test`
+commits. It changes nothing in what is released: `stack build`, `stack test`
 and `stack bench` still build with optimisation, and CI builds with them.
 CI runs two parts of `haskell-dev`: the tests of its own build, in several
 processes (`test --no-build`), and the documentation check, for a package
@@ -47,9 +46,9 @@ haskell-dev test                    # build, then run every test
 haskell-dev test Psbt Block         # the specs whose module name has a word
 haskell-dev test --match "/Haskoin.Block/asert/"
 haskell-dev test --release           # the same tests on the build that is released
-haskell-dev test --stack --no-build --stack-option=--nix   # the suite as built by Stack, no build
+haskell-dev test --no-build --stack-option=--nix   # the suite as built, no build
 haskell-dev docs                    # build the documentation and check it
-haskell-dev test --stack            # the same, built by Stack, not Nix (below)
+haskell-dev test --nix              # the same, built by Nix (below)
 ```
 
 - **`build`** compiles without optimisation, eight modules at a time: about
@@ -89,9 +88,9 @@ haskell-dev test --stack            # the same, built by Stack, not Nix (below)
   Add that folder to `.gitignore`. Then it checks the documentation, and
   fails when the check finds something.
 
-**With Nix, the default.** Nix builds and Stack is not used, unless
-`builder = "stack"` is in `haskell-dev.toml` or `--stack` is on the command
-line (`--nix` takes Nix back for one command). The package's `flake.nix` must have three
+**With Nix.** With `builder = "nix"` in `haskell-dev.toml`, or `--nix`
+on the command line, Nix builds and Stack is not used (`--stack` takes
+Stack back for one command). The package's `flake.nix` must have three
 outputs, the same in every package, which `nix/haskell-dev.nix` of
 haskoin-store and haskoin-core makes from the package:
 
