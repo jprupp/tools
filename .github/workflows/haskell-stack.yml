@@ -177,5 +177,5 @@ jobs:
       # In a work folder of its own
       - name: Check the documentation
         if: inputs.docs-check
-        run: python3 .jprupp-tools/haskell-dev docs
+        run: python3 .jprupp-tools/haskell-dev docs --stack
 

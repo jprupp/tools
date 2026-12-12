@@ -110,7 +110,7 @@ job_os() {
   build_and_test --no-nix
   if [ "$DOCS" = true ]; then
     step "Check the documentation"
-    python3 "$tools/haskell-dev" docs
+    python3 "$tools/haskell-dev" docs --stack
   fi
 }
 

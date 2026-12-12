@@ -169,15 +169,15 @@ class SettingsOfAPackage(unittest.TestCase):
 
 
 class TheBuilder(unittest.TestCase):
-    def test_stack_without_a_setting(self):
-        self.assertEqual(dev.settings_of({}).builder, "stack")
+    def test_nix_without_a_setting(self):
+        self.assertEqual(dev.settings_of({}).builder, "nix")
 
     def test_the_setting(self):
-        self.assertEqual(dev.settings_of({"builder": "nix"}).builder, "nix")
+        self.assertEqual(dev.settings_of({"builder": "stack"}).builder, "stack")
 
     def test_a_builder_that_is_none(self):
         for wrong in ("cabal", "", 1, ["nix"]):
-            with self.assertRaisesRegex(ValueError, 'builder must be one of "stack", "nix"'):
+            with self.assertRaisesRegex(ValueError, 'builder must be one of "nix", "stack"'):
                 dev.settings_of({"builder": wrong})
 
     def test_a_flag_wins_over_the_setting(self):
@@ -190,7 +190,7 @@ class TheBuilder(unittest.TestCase):
     def test_no_flag_takes_the_setting(self):
         with mock.patch("sys.argv", ["haskell-dev", "test"]):
             args = dev.arguments()
-        self.assertEqual(dev.builder_of(args.builder, "nix"), "nix")
+        self.assertEqual(dev.builder_of(args.builder, "stack"), "stack")
 
     def test_both_flags_are_a_mistake(self):
         with mock.patch("sys.argv", ["haskell-dev", "build", "--nix", "--stack"]):
