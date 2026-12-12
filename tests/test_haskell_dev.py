@@ -175,9 +175,23 @@ class TheBuilder(unittest.TestCase):
     def test_the_setting(self):
         self.assertEqual(dev.settings_of({"builder": "nix"}).builder, "nix")
 
+    def test_cabal_is_a_builder(self):
+        self.assertEqual(dev.settings_of({"builder": "cabal"}).builder, "cabal")
+
+    def test_the_cabal_flag(self):
+        with mock.patch("sys.argv", ["haskell-dev", "test", "--cabal"]):
+            args = dev.arguments()
+        self.assertEqual(dev.builder_of(args.builder, "nix"), "cabal")
+
+    def test_cabal_flags_keep_the_two_builds_apart(self):
+        development, release = dev.cabal_flags(False), dev.cabal_flags(True)
+        self.assertIn("--disable-optimization", development)
+        self.assertNotIn("--disable-optimization", release)
+        self.assertNotEqual(development[1], release[1])
+
     def test_a_builder_that_is_none(self):
-        for wrong in ("cabal", "", 1, ["nix"]):
-            with self.assertRaisesRegex(ValueError, 'builder must be one of "stack", "nix"'):
+        for wrong in ("make", "", 1, ["nix"]):
+            with self.assertRaisesRegex(ValueError, 'builder must be one of "stack", "nix", "cabal"'):
                 dev.settings_of({"builder": wrong})
 
     def test_a_flag_wins_over_the_setting(self):

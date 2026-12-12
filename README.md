@@ -88,6 +88,14 @@ haskell-dev test --nix              # the same, built by Nix (below)
   Add that folder to `.gitignore`. Then it checks the documentation, and
   fails when the check finds something.
 
+**With Cabal.** With `builder = "cabal"` in `haskell-dev.toml`, or `--cabal`
+on the command line, `cabal build`, `cabal list-bin` and `cabal haddock` do
+the work, in the folders `dist-haskell-dev` (and `-release` for
+`test --release`, `-docs` for `docs`), which git should ignore. The package
+needs its `.cabal` file in the repository. The tests and the check of the
+documentation are the same. A value of `builder` other than `stack`, `nix`
+and `cabal` is an error.
+
 **With Nix.** With `builder = "nix"` in `haskell-dev.toml`, or `--nix`
 on the command line, Nix builds and Stack is not used (`--stack` takes
 Stack back for one command). The package's `flake.nix` must have three

@@ -9,7 +9,7 @@
     haskell-dev test --no-build --stack-option=--nix
                                    run the suite that `stack --nix build --test` built
     haskell-dev docs               build the Haddock documentation
-    haskell-dev test --nix         build with `nix build`, not Stack (also --stack)
+    haskell-dev test --nix         build with `nix build`, not Stack (also --stack, --cabal)
 
 It works on the package of the git repository of the current directory, so
 one copy serves every package. It expects the layout of the packages of
@@ -17,8 +17,8 @@ jprupp on GitHub: one package at the root of the repository, built with
 Stack, with the library in src, the programs in app, and the tests in one
 hspec suite named spec.
 
-It builds with one of two builders, the `builder` of haskell-dev.toml, or
---nix or --stack for one run:
+It builds with one of three builders, the `builder` of haskell-dev.toml (Stack
+without one), or --nix, --stack or --cabal for one run:
 
 stack   the default: the commands below, in the work folders of Stack.
 nix     `nix build` of three outputs of the flake of the package, the same
@@ -33,6 +33,10 @@ nix     `nix build` of three outputs of the flake of the package, the same
         dependencies come from the binary caches the machine trusts. Nix
         sees only the files git knows: a new file must be added first (git
         add -N is enough), and the run stops when one is not.
+cabal   `cabal build`, `cabal list-bin` and `cabal haddock`, in build folders of
+        their own, dist-haskell-dev, dist-haskell-dev-release (test --release)
+        and dist-haskell-dev-docs. The same tests and the same check of the
+        documentation. The package needs its .cabal file in the repository.
 
 This script is for work on the code. It changes nothing in what is
 released: `stack build`, `stack test` and `stack bench` still build the
@@ -145,7 +149,7 @@ HADDOCK_LOG = "haddock.log"
 GHC_PKG_FIELDS = "ghc-pkg-fields.txt"
 
 # The builders, the first the default
-BUILDERS = ("stack", "nix")
+BUILDERS = ("stack", "nix", "cabal")
 
 # The settings, each a list of patterns for the names of modules, where *
 # stands for any text: "Haskoin.Block" is that one module, "*.Regtest.*"
@@ -173,7 +177,7 @@ NUMBER_SETTINGS = {
 }
 # The settings that are one of a few words, the first of them the default
 CHOICE_SETTINGS = {
-    # What builds the package: Stack, or `nix build` of its flake
+    # What builds the package: Stack, `nix build` of its flake, or Cabal
     "builder": ("builder", BUILDERS),
 }
 Settings = collections.namedtuple(
@@ -209,12 +213,14 @@ def main():
     os.chdir(repository_root())
     settings = read_settings()
     builder = builder_of(args.builder, settings.builder)
-    if not os.path.exists(PROJECT_FILES[builder]):
+    if not glob.glob(PROJECT_FILES[builder]):
         sys.exit(
             "haskell-dev: no %s at the root of the repository, for the builder %s" % (PROJECT_FILES[builder], builder)
         )
     if builder == "nix":
         sys.exit(main_nix(args, settings))
+    if builder == "cabal":
+        sys.exit(main_cabal(args, settings))
     if args.command == "build":
         sys.exit(build())
     if args.command == "docs":
@@ -238,7 +244,7 @@ def run_tests(args, settings, spec, times_file):
 
 
 # The file at the root of the repository that each builder needs
-PROJECT_FILES = {"stack": "stack.yaml", "nix": "flake.nix"}
+PROJECT_FILES = {"stack": "stack.yaml", "nix": "flake.nix", "cabal": "*.cabal"}
 
 
 def builder_of(asked, setting):
@@ -268,6 +274,13 @@ def arguments():
         action="store_const",
         const="stack",
         help="build with Stack, whatever the builder of %s" % SETTINGS_FILE,
+    )
+    chosen.add_argument(
+        "--cabal",
+        dest="builder",
+        action="store_const",
+        const="cabal",
+        help="build with Cabal, whatever the builder of %s" % SETTINGS_FILE,
     )
     commands.add_parser("build", parents=[common], help="build the package and its tests, without optimisation")
     test = commands.add_parser("test", parents=[common], help="build, then run the tests in several processes")
@@ -1082,6 +1095,86 @@ def docs_nix(settings):
         modules = modules_of_packages(fields.read(), None)
     pages = os.path.join(result, "share")  # share/doc/html/PACKAGE, as Cabal's dist/doc/html/PACKAGE
     return check_docs(printed, settings.generated_modules, pages, lambda own: modules - own)
+
+
+# The Cabal builder
+
+# The build folders of Cabal, each apart from dist-newstyle and from the others, as Stack has its work
+# folders: the development build, the one with optimisation, and the one of the documentation
+CABAL_DIR = "dist-haskell-dev"
+CABAL_RELEASE_DIR = "dist-haskell-dev-release"
+CABAL_DOCS_DIR = "dist-haskell-dev-docs"
+
+
+def cabal_flags(release):
+    """The flags of every call of cabal for the development build, or for the one with optimisation"""
+    folder = CABAL_RELEASE_DIR if release else CABAL_DIR
+    flags = ["--builddir", folder, "--enable-tests"]
+    if not release:
+        flags += ["--disable-optimization", "--ghc-options=-j%d" % min(MOST_JOBS, os.cpu_count() or 1)]
+    return flags
+
+
+def main_cabal(args, settings):
+    """Run a command with the Cabal builder, and give its exit code"""
+    if args.command == "test" and args.stack_option:
+        sys.exit("haskell-dev: --stack-option is for the builder stack, and this run builds with Cabal")
+    if args.command == "docs":
+        return docs_cabal(settings)
+    release = args.command == "test" and args.release
+    flags = cabal_flags(release)
+    if not (args.command == "test" and args.no_build):
+        code = subprocess.call(["cabal", "build", "all"] + flags)
+        if code != 0:
+            return code
+        if args.command == "build":
+            return 0
+    listed = subprocess.run(["cabal", "list-bin"] + flags + ["test:" + TEST_SUITE], capture_output=True, text=True)
+    spec = listed.stdout.strip()
+    if listed.returncode != 0 or not os.path.exists(spec):
+        sys.exit("haskell-dev: no test binary from cabal: the tests must be one suite named %s" % TEST_SUITE)
+    return run_tests(args, settings, spec, os.path.join(CABAL_RELEASE_DIR if release else CABAL_DIR, TIMES_NAME))
+
+
+def docs_cabal(settings):
+    """Build the documentation with `cabal haddock`, show what Haddock prints, then check it.
+
+    The pages are in the build folder, where Cabal puts them for the
+    package, and the modules of the dependencies are those that ghc-pkg
+    reads in the databases of GHC and of the store of Cabal, for the
+    packages of the plan of this build.
+    """
+    command = ["cabal", "haddock", "--builddir", CABAL_DOCS_DIR, "--enable-tests"]
+    cabal = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    printed = []
+    for line in cabal.stdout:
+        sys.stdout.write(line)
+        printed.append(line.rstrip("\n"))
+    code = cabal.wait()
+    if code != 0:
+        return code
+    found = glob.glob(os.path.join(CABAL_DOCS_DIR, "build", "*", "ghc-*", "*", "doc", "html"))
+    if not found:
+        sys.exit("haskell-dev: cabal haddock left no pages in %s" % CABAL_DOCS_DIR)
+    dist = os.path.dirname(os.path.dirname(found[0]))
+    return check_docs(printed, settings.generated_modules, dist, cabal_dependency_modules)
+
+
+def cabal_dependency_modules(own):
+    """The modules that the dependencies of the package expose, apart from the modules of `own`: the
+    packages of the plan of the documentation build, read with ghc-pkg from the databases of GHC and of the
+    store of Cabal"""
+    with open(os.path.join(CABAL_DOCS_DIR, "cache", "plan.json")) as plan:
+        planned = json.load(plan)
+    dependencies = {unit["pkg-name"] for unit in planned["install-plan"] if "pkg-name" in unit}
+    store = subprocess.check_output(["cabal", "path", "--store-dir"], text=True).strip()
+    version = subprocess.check_output(["ghc", "--numeric-version"], text=True).strip()
+    command = ["ghc-pkg", "--global"]
+    database = os.path.join(store, "ghc-" + version, "package.db")
+    if os.path.isdir(database):  # none, while every dependency is one of GHC's own
+        command.append("--package-db=" + database)
+    fields = subprocess.check_output(command + ["field", "*", "name,exposed-modules"], text=True)
+    return modules_of_packages(fields, dependencies) - own
 
 
 if __name__ == "__main__":
