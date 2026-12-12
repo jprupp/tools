@@ -175,7 +175,8 @@ jobs:
         run: .jprupp-tools/stack-ci --no-nix tests
 
       # In a work folder of its own
+      # --stack: this is the Stack job, whatever builder haskell-dev.toml names
       - name: Check the documentation
         if: inputs.docs-check
-        run: python3 .jprupp-tools/haskell-dev docs
+        run: python3 .jprupp-tools/haskell-dev docs --stack
 

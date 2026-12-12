@@ -65,7 +65,7 @@ case $2 in
     # haskell-dev splits only an hspec suite named spec; a package with another
     # suite runs it as before, in one process, with the build's own options
     if [ -x "$(stack "$nix" path --dist-dir)/build/spec/spec" ]; then
-      python3 "$here/haskell-dev" test --no-build --stack-option="$nix"
+      python3 "$here/haskell-dev" test --stack --no-build --stack-option="$nix"
     else
       stack "$nix" build "${install[@]}" "${components[@]}"
     fi
