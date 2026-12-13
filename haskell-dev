@@ -35,9 +35,9 @@ nix     the commands of cabal below, run in the development shell of the
         changed. The flake needs devShells.<system>.default, with
         cabal-install and hpack beside GHC, and a CABAL_CONFIG that names
         no Hackage, so that Cabal downloads nothing. hpack writes the
-        .cabal file from package.yaml first, as Stack would. Nix sees only the files git knows: a new
-        file must be added first (git add -N is enough), and the run stops
-        when one is not.
+        .cabal file from package.yaml first, as Stack would. Nix sees only
+        the files git knows: a new file must be added first (git add -N is
+        enough), and the run stops when one is not.
 cabal   `cabal build`, `cabal list-bin` and `cabal haddock`, in build folders of
         their own, dist-haskell-dev, dist-haskell-dev-release (test --release)
         and dist-haskell-dev-docs. The same tests and the same check of the
@@ -72,9 +72,8 @@ test    runs the test binary as several processes at once, each on its
         --nix or --no-nix, which can change where the build is.
 
 docs    builds the documentation in a work folder of its own,
-        .stack-work-docs. `stack haddock` in the
-        usual folder compiles the whole library again, and so does the
-        next `stack build` after it. Then it checks the documentation, and
+        .stack-work-docs. `stack haddock` in the usual folder compiles the
+        whole library again, and so does the next `stack build` after it. Then it checks the documentation, and
         fails when the check finds something: see `check_docs`. A package
         with problems from before lists them in known-doc-problems.txt, and
         the check then fails only on a new one: see `report_against_known`.

@@ -19,7 +19,7 @@ RUN usermod -l runner -d /home/runner -m ubuntu \
     && printf 'runner:1:999\nrunner:1001:64535\n' > /etc/subuid \
     && printf 'runner:1:999\nrunner:1001:64535\n' > /etc/subgid \
     && mkdir -p /nix && chown runner:runner /nix
-# Nested rootless Podman: file storage on a plain volume, not on overlay of overlay
+# Nested rootless Podman: overlay through fuse-overlayfs, since the kernel refuses overlay on overlay
 RUN mkdir -p /home/runner/.config/containers \
     && printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' \
        > /home/runner/.config/containers/storage.conf \

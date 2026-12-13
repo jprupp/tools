@@ -12,9 +12,10 @@ name: Haskell with Stack
 # It builds and tests the package once with Stack, against the C libraries
 # that Ubuntu packages (--no-nix), as most users build it, with the commands
 # of stack-ci, which ci-local runs too; the tests run in several processes.
-# This is the only battery that runs on GitHub. What is heavier, or repeats
-# it in another setting (a build with Nix, an install of containers), is run
-# on one's own machine before a release, not here.
+# It is the only battery of this workflow. What is heavier, or repeats it in
+# another setting (a build with Nix, an install of containers), is run on
+# one's own machine before a release, not here; haskell-nix.yml is the same
+# with Nix, for a package with a development shell.
 #
 # The job also builds the Haddock documentation, so broken markup fails CI,
 # and first rejects a stack.yaml that names a local path

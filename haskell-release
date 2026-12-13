@@ -3,7 +3,7 @@
 # of the git repository of the current directory, at the version in its
 # package.yaml.
 #
-#   haskell-release [--dry-run] [--again] [--branch=NAME]
+#   haskell-release [--dry-run] [--again] [--branch=NAME] [--account=FILE]
 #
 # It expects the layout of the packages of jprupp on GitHub: one package at
 # the root of the repository, described by package.yaml (hpack), built with
@@ -98,13 +98,13 @@
 #
 # The Hackage account comes from a file when there is one: the file named by
 # --account=FILE, or else ${XDG_CONFIG_HOME:-~/.config}/haskell-release/hackage.toml
-# (which may be a link to a file kept elsewhere). It is strict TOML, a table ["hackage.haskell.org"] with `token` (an API
-# token of Hackage, preferred) or `username` and `password`. The file must be
-# readable by its owner alone. Without a file the account comes from
-# HACKAGE_KEY (a token), or HACKAGE_USERNAME and HACKAGE_PASSWORD, when they
-# are set; otherwise the script asks for both at the start, before it
-# builds anything, and
-# the password, typed without echo, lives only in the memory of this run: it is
+# (which may be a link to a file kept elsewhere). It is strict TOML, a table
+# ["hackage.haskell.org"] with `token` (an API token of Hackage, preferred)
+# or `username` and `password`. The file must be readable by its owner
+# alone. Without a file the account comes from HACKAGE_KEY (a token), or
+# HACKAGE_USERNAME and HACKAGE_PASSWORD, when they are set; otherwise the
+# script asks for both at the start, before it builds anything, and the
+# password, typed without echo, lives only in the memory of this run: it is
 # never saved (set save-hackage-creds: false in ~/.stack/config.yaml so that
 # stack does not save it either). It reaches `stack upload` through those
 # variables and curl on its standard input, never on a command line.
@@ -384,7 +384,7 @@ fi
 # The curl configuration, with the password, goes to curl's standard input.
 credentials() {
   python3 - <<'EOF'
-import json, os, sys
+import os, sys
 key = os.environ.get("HACKAGE_KEY")
 if key:
     print('header = "Authorization: X-ApiKey %s"' % key.replace("\\", "\\\\").replace('"', '\\"'))

@@ -36,8 +36,9 @@ The loop of work on the code: build, test, and check the documentation, each
 much faster than the plain Stack command. It is for the time between two
 commits: build in the Nix development shell (`builder = "nix"`, or `--nix`)
 and run one pass of `haskell-dev test` there. The suites of Stack, of plain
-Cabal and of `nix build` run only before a release. It changes nothing in what is released: `stack build`, `stack test`
-and `stack bench` still build with optimisation, and CI builds with them.
+Cabal and of `nix build` run only before a release. It changes nothing in
+what is released: `stack build`, `stack test` and `stack bench` still build
+with optimisation, and CI builds with them.
 CI runs two parts of `haskell-dev`: the tests of its own build, in several
 processes (`test --no-build`), and the documentation check, for a package
 that asks for it (`docs-check`).
@@ -411,9 +412,9 @@ places:
   for your user, `qemu-system-x86_64`, `qemu-img` and `genisoimage`, and no
   root. One machine per job kind is kept, so its caches persist.
 
-The `nix` job builds and tests with `stack --nix`. The workflow no longer
-has it: it is a check for one's own machine. The `os` and `nix` jobs run at
-the same time, each in its own container or machine; `--serial` runs them one after the other, for a
+The `nix` job builds and tests with `stack --nix`; the shared Stack workflow
+does not run it. The `os` and `nix` jobs run at the same time, each in its
+own container or machine; `--serial` runs them one after the other, for a
 machine short of memory (two machines take `--vm-memory` each). Caches,
 machines, checkouts and logs live in `~/.cache/ci-local` (or `--home DIR`).
 Whole runs of `ci-local` wait for each other: a lock serialises them.
@@ -445,10 +446,11 @@ jobs:
 ```
 
 It builds and tests the package once with Stack, against the C libraries
-that Ubuntu packages, with `--no-nix`. This is the only battery that runs
-on GitHub: what is heavier, or repeats it in another setting (a build with
-Nix, an install of containers), is run on one's own machine before a
-release. The job builds the dependencies, the package and its
+that Ubuntu packages, with `--no-nix`. It is the only battery
+of this workflow: what is heavier, or repeats it in another setting (a
+build with Nix, an install of containers), is run on one's own machine
+before a release, as `haskell-nix.yml` below is for a package with a
+development shell. The job builds the dependencies, the package and its
 documentation in steps of their own, then runs the test suite in several
 processes, one for each processor of the runner at most (`stack-ci`). It
 builds the Haddock documentation, so broken markup fails CI, and runs
@@ -482,9 +484,9 @@ in a comment: a tag can be moved to other code, a commit cannot. Move a pin
 by hand to take a new release of such an action.
 
 `.github/workflows/haskell-nix.yml` is the same with Nix, for a package
-whose flake has the development shell of `haskell-dev --nix`: it installs Nix, gives
-its daemon the binary cache of the project (`packages.haskoin.com/nix`,
-and the key that signs it), and runs `haskell-dev test --nix`, then
+whose flake has the development shell of `haskell-dev --nix`: it installs
+Nix, gives its daemon the binary cache of the project
+(`packages.haskoin.com/nix`, and the key that signs it), and runs `haskell-dev test --nix`, then
 `haskell-dev docs --nix` with `docs-check`. Its inputs are `env`,
 `timeout-minutes`, `docs-check` and `release` (test the build with the
 optimisation of the release).
