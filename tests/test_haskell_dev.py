@@ -96,12 +96,6 @@ class ModulesOfPackages(unittest.TestCase):
             },
         )
 
-    def test_every_package_with_none(self):
-        # the Nix builder: every package of the build's databases is a dependency
-        named = dev.modules_of_packages(FIELDS, {"haskoin-node", "base", "haskoin-store", "other"})
-        self.assertEqual(dev.modules_of_packages(FIELDS, None), named)
-        self.assertIn("Other.Module", named)
-
 
 def page(links=(), anchors=()):
     """A page of the documentation with these links in its comments"""
@@ -188,6 +182,12 @@ class TheBuilder(unittest.TestCase):
         self.assertIn("--disable-optimization", development)
         self.assertNotIn("--disable-optimization", release)
         self.assertNotEqual(development[1], release[1])
+
+    def test_the_nix_builds_are_apart_from_those_of_cabal(self):
+        for release in (False, True):
+            plain, nix = dev.cabal_flags(release), dev.cabal_flags(release, dev.NIX_CABAL)
+            self.assertNotEqual(plain[1], nix[1])
+        self.assertEqual(dev.NIX_CABAL.run[:2], ("nix", "develop"))
 
     def test_a_builder_that_is_none(self):
         for wrong in ("make", "", 1, ["nix"]):

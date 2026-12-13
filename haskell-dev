@@ -9,7 +9,7 @@
     haskell-dev test --no-build --stack-option=--nix
                                    run the suite that `stack --nix build --test` built
     haskell-dev docs               build the Haddock documentation
-    haskell-dev test --nix         build with `nix build`, not Stack (also --stack, --cabal)
+    haskell-dev test --nix         build with Cabal in the flake's shell, not Stack (also --stack, --cabal)
 
 It works on the package of the git repository of the current directory, so
 one copy serves every package. It expects the layout of the packages of
@@ -21,18 +21,17 @@ It builds with one of three builders, the `builder` of haskell-dev.toml (Stack
 without one), or --nix, --stack or --cabal for one run:
 
 stack   the default: the commands below, in the work folders of Stack.
-nix     `nix build` of three outputs of the flake of the package, the same
-        in every package (nix/haskell-dev.nix of the package says how they
-        are made): dev-tests, the test suites without optimisation, for
-        build and test; release-tests, with the optimisation of the
-        release, for test --release; docs, the Haddock pages and what
-        Haddock printed, for docs. Each result is linked in .haskell-dev,
-        and the tests run from there, outside Nix, as with Stack: most need
-        Podman or the network. Nix compiles the whole package again after
-        any change, where Stack compiles the modules that changed, and
-        dependencies come from the binary caches the machine trusts. Nix
-        sees only the files git knows: a new file must be added first (git
-        add -N is enough), and the run stops when one is not.
+nix     the commands of cabal below, run in the development shell of the
+        flake of the package (`nix develop --command cabal ...`), in build
+        folders of their own, dist-haskell-dev-nix (-release, -docs). The
+        shell's GHC has every dependency, from the package set of the
+        flake and its binary caches, and it compiles only the modules that
+        changed. The flake needs devShells.<system>.default, with
+        cabal-install and hpack beside GHC, and a CABAL_CONFIG that names
+        no Hackage, so that Cabal downloads nothing. hpack writes the .cabal file from package.yaml
+        first, as Stack would. Nix sees only the files git knows: a new
+        file must be added first (git add -N is enough), and the run stops
+        when one is not.
 cabal   `cabal build`, `cabal list-bin` and `cabal haddock`, in build folders of
         their own, dist-haskell-dev, dist-haskell-dev-release (test --release)
         and dist-haskell-dev-docs. The same tests and the same check of the
@@ -134,19 +133,6 @@ SETTINGS_FILE = "haskell-dev.toml"
 # then fails only on a problem that the file does not list. The file is
 # optional.
 KNOWN_DOCS_FILE = "known-doc-problems.txt"
-
-# The work folder of the Nix builder: a link to each output built, and the
-# times of the test runs
-NIX_WORK_DIR = ".haskell-dev"
-
-# The outputs of the flake of a package that the Nix builder builds
-DEV_TESTS, RELEASE_TESTS, DOCS = "dev-tests", "release-tests", "docs"
-
-# The files of the output docs: what Haddock printed, and the name and the
-# exposed modules of each package that the library was built against, as
-# `ghc-pkg field '*' name,exposed-modules` prints them
-HADDOCK_LOG = "haddock.log"
-GHC_PKG_FIELDS = "ghc-pkg-fields.txt"
 
 # The builders, the first the default
 BUILDERS = ("stack", "nix", "cabal")
@@ -266,7 +252,7 @@ def arguments():
         dest="builder",
         action="store_const",
         const="nix",
-        help="build with `nix build` of the flake, whatever the builder of %s" % SETTINGS_FILE,
+        help="build with Cabal in the development shell of the flake, whatever the builder of %s" % SETTINGS_FILE,
     )
     chosen.add_argument(
         "--stack",
@@ -683,8 +669,7 @@ def dependency_modules(own):
 
 
 def modules_of_packages(fields, packages):
-    """The exposed modules of these packages, or of every one with None, in what
-    `ghc-pkg field '*' name,exposed-modules` prints"""
+    """The exposed modules of these packages, in what `ghc-pkg field '*' name,exposed-modules` prints"""
     modules, package, field = set(), None, None
     for line in fields.splitlines():
         start = re.match(r"([\w-]+):\s*(.*)", line)
@@ -694,7 +679,7 @@ def modules_of_packages(fields, packages):
                 package, rest = rest.strip(), ""
         else:
             rest = line
-        if field == "exposed-modules" and (packages is None or package in packages):
+        if field == "exposed-modules" and package in packages:
             modules.update(word for word in re.split(r"[\s,]+", rest) if word)
     return modules
 
@@ -988,7 +973,7 @@ def report(runs, listed, seconds, jobs, seed):
     return 0
 
 
-# The Nix builder
+# The Nix builder: the Cabal builder in the development shell of the flake
 
 
 def main_nix(args, settings):
@@ -1001,26 +986,16 @@ def main_nix(args, settings):
             "haskell-dev: Nix builds only the files that git knows, and these are new to it:\n  %s\n"
             "Add them first; git add -N is enough." % "\n  ".join(unknown)
         )
+    if not flake_has_dev_shell():
+        sys.exit(
+            "haskell-dev: the flake has no development shell for this system. Add devShells.<system>.default: "
+            "GHC with the dependencies of the package from the flake's package set (shellFor), cabal-install, "
+            "hpack, and a CABAL_CONFIG without Hackage (the flake of murmur3 has one)"
+        )
     hpack = generate_cabal_file()
     if hpack != 0:
         return hpack
-    if args.command == "build":
-        return nix_build(DEV_TESTS)[0]
-    if args.command == "docs":
-        return docs_nix(settings)
-    output = RELEASE_TESTS if args.release else DEV_TESTS
-    if args.no_build:
-        result = os.path.join(NIX_WORK_DIR, output)
-        if not os.path.exists(result):
-            sys.exit("haskell-dev: no %s built in %s: run haskell-dev without --no-build first" % (output, result))
-    else:
-        code, result = nix_build(output)
-        if code != 0:
-            return code
-    spec = os.path.realpath(os.path.join(result, "bin", TEST_SUITE))
-    if not os.path.exists(spec):
-        sys.exit("haskell-dev: the output %s of the flake has no bin/%s, the test suite" % (output, TEST_SUITE))
-    return run_tests(args, settings, spec, os.path.join(NIX_WORK_DIR, "%s-times.json" % output))
+    return main_cabal(args, settings, NIX_CABAL)
 
 
 def files_git_lacks():
@@ -1037,40 +1012,10 @@ def files_git_lacks():
     return [path for path in listed.stdout.splitlines() if path]
 
 
-def generate_cabal_file():
-    """Write the .cabal file again from package.yaml with hpack, as Stack does before each build, and give
-    the exit code of hpack. The flake builds from the .cabal file, which Stack alone keeps up to date.
-
-    hpack comes from the nixpkgs of the flake. It writes nothing when the
-    .cabal file is the one of package.yaml already.
-    """
-    if not os.path.exists("package.yaml"):
-        return 0
-    return subprocess.call(["nix", "run", "--inputs-from", ".", "nixpkgs#hpack", "--", "--silent"])
-
-
-def nix_build(output):
-    """Build an output of the flake of the package and link it in the work folder.
-
-    Give the exit code of Nix and the link. Nix prints the log of each
-    build as it goes, as Stack does. An output that the flake lacks is
-    named in a message of its own: every package that builds with Nix has
-    the three of nix/haskell-dev.nix.
-    """
-    os.makedirs(NIX_WORK_DIR, exist_ok=True)
-    link = os.path.join(NIX_WORK_DIR, output)
-    code = subprocess.call(["nix", "build", ".#" + output, "--out-link", link, "--print-build-logs"])
-    if code != 0 and not flake_has(output):
-        sys.exit(
-            "haskell-dev: the flake has no output %s for this system. A package that builds with Nix has the "
-            "outputs %s, %s and %s (nix/haskell-dev.nix of haskoin-store)" % (output, DEV_TESTS, RELEASE_TESTS, DOCS)
-        )
-    return code, link
-
-
-def flake_has(output):
-    """Whether the flake has a package of this name for the system of this machine"""
-    expression = "flake: builtins.hasAttr %s (flake.packages.${builtins.currentSystem} or {})" % json.dumps(output)
+def flake_has_dev_shell():
+    """Whether the flake has devShells.<system>.default for the system of this machine. Without one, `nix
+    develop` would give the build environment of the package, which has no Cabal."""
+    expression = "flake: (flake.devShells.${builtins.currentSystem} or {}) ? default"
     found = subprocess.run(
         ["nix", "eval", "--impure", "--json", "--expr", "builtins.getFlake (toString ./.)", "--apply", expression],
         capture_output=True,
@@ -1079,64 +1024,74 @@ def flake_has(output):
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
-def docs_nix(settings):
-    """Build the output docs of the flake, show what Haddock printed, then check it.
-
-    Nix builds the pages again only when a source changed; what Haddock
-    printed is kept with them, so that the check is the same every time.
+def generate_cabal_file():
+    """Write the .cabal file again from package.yaml with the hpack of the development shell, as Stack does
+    before each build, and give the exit code of hpack. Cabal and the flake build from the .cabal file,
+    which Stack alone keeps up to date. hpack writes nothing when the .cabal file is the one of
+    package.yaml already.
     """
-    code, result = nix_build(DOCS)
-    if code != 0:
-        return code
-    with open(os.path.join(result, HADDOCK_LOG), errors="replace") as log:
-        printed = [line.rstrip("\n") for line in log]
-    print("\n".join(printed))
-    with open(os.path.join(result, GHC_PKG_FIELDS)) as fields:
-        modules = modules_of_packages(fields.read(), None)
-    pages = os.path.join(result, "share")  # share/doc/html/PACKAGE, as Cabal's dist/doc/html/PACKAGE
-    return check_docs(printed, settings.generated_modules, pages, lambda own: modules - own)
+    if not os.path.exists("package.yaml"):
+        return 0
+    return subprocess.call(list(NIX_CABAL.run) + ["hpack", "--silent"])
 
 
-# The Cabal builder
+# The Cabal builder, on its own or in the development shell of the flake
 
-# The build folders of Cabal, each apart from dist-newstyle and from the others, as Stack has its work
-# folders: the development build, the one with optimisation, and the one of the documentation
-CABAL_DIR = "dist-haskell-dev"
-CABAL_RELEASE_DIR = "dist-haskell-dev-release"
-CABAL_DOCS_DIR = "dist-haskell-dev-docs"
+# How the Cabal builder runs: the command before each program it calls, as `nix develop --command`; the
+# build folders of Cabal, each apart from dist-newstyle and from the others, as Stack has its work folders
+# (the development build, the one with optimisation, and the one of the documentation); and the flags of
+# every call of cabal
+CabalRun = collections.namedtuple("CabalRun", ["run", "folder", "release_folder", "docs_folder", "flags"])
+
+# Cabal of the machine, which takes the dependencies from Hackage
+PLAIN_CABAL = CabalRun((), "dist-haskell-dev", "dist-haskell-dev-release", "dist-haskell-dev-docs", ())
+
+# Cabal in the development shell of the flake, whose GHC has every dependency. The shell's configuration
+# of Cabal (CABAL_CONFIG) names no Hackage, so Cabal downloads nothing: its one repository is a folder of
+# the Nix store with the sources of the tools of build-tool-depends, as hspec-discover, which Cabal builds.
+# (--offline would refuse even that folder.)
+NIX_CABAL = CabalRun(
+    ("nix", "develop", "--command"),
+    "dist-haskell-dev-nix",
+    "dist-haskell-dev-nix-release",
+    "dist-haskell-dev-nix-docs",
+    (),
+)
 
 
-def cabal_flags(release):
+def cabal_flags(release, how=PLAIN_CABAL):
     """The flags of every call of cabal for the development build, or for the one with optimisation"""
-    folder = CABAL_RELEASE_DIR if release else CABAL_DIR
-    flags = ["--builddir", folder, "--enable-tests"]
+    folder = how.release_folder if release else how.folder
+    flags = ["--builddir", folder, "--enable-tests"] + list(how.flags)
     if not release:
         flags += ["--disable-optimization", "--ghc-options=-j%d" % min(MOST_JOBS, os.cpu_count() or 1)]
     return flags
 
 
-def main_cabal(args, settings):
+def main_cabal(args, settings, how=PLAIN_CABAL):
     """Run a command with the Cabal builder, and give its exit code"""
     if args.command == "test" and args.stack_option:
         sys.exit("haskell-dev: --stack-option is for the builder stack, and this run builds with Cabal")
     if args.command == "docs":
-        return docs_cabal(settings)
+        return docs_cabal(settings, how)
     release = args.command == "test" and args.release
-    flags = cabal_flags(release)
+    flags = cabal_flags(release, how)
+    cabal = list(how.run) + ["cabal"]
     if not (args.command == "test" and args.no_build):
-        code = subprocess.call(["cabal", "build", "all"] + flags)
+        code = subprocess.call(cabal + ["build", "all"] + flags)
         if code != 0:
             return code
         if args.command == "build":
             return 0
-    listed = subprocess.run(["cabal", "list-bin"] + flags + ["test:" + TEST_SUITE], capture_output=True, text=True)
+    listed = subprocess.run(cabal + ["list-bin"] + flags + ["test:" + TEST_SUITE], capture_output=True, text=True)
     spec = listed.stdout.strip()
     if listed.returncode != 0 or not os.path.exists(spec):
         sys.exit("haskell-dev: no test binary from cabal: the tests must be one suite named %s" % TEST_SUITE)
-    return run_tests(args, settings, spec, os.path.join(CABAL_RELEASE_DIR if release else CABAL_DIR, TIMES_NAME))
+    folder = how.release_folder if release else how.folder
+    return run_tests(args, settings, spec, os.path.join(folder, TIMES_NAME))
 
 
-def docs_cabal(settings):
+def docs_cabal(settings, how=PLAIN_CABAL):
     """Build the documentation with `cabal haddock`, show what Haddock prints, then check it.
 
     The pages are in the build folder, where Cabal puts them for the
@@ -1144,7 +1099,7 @@ def docs_cabal(settings):
     reads in the databases of GHC and of the store of Cabal, for the
     packages of the plan of this build.
     """
-    command = ["cabal", "haddock", "--builddir", CABAL_DOCS_DIR, "--enable-tests"]
+    command = list(how.run) + ["cabal", "haddock", "--builddir", how.docs_folder, "--enable-tests"] + list(how.flags)
     cabal = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     printed = []
     for line in cabal.stdout:
@@ -1153,29 +1108,29 @@ def docs_cabal(settings):
     code = cabal.wait()
     if code != 0:
         return code
-    found = glob.glob(os.path.join(CABAL_DOCS_DIR, "build", "*", "ghc-*", "*", "doc", "html"))
+    found = glob.glob(os.path.join(how.docs_folder, "build", "*", "ghc-*", "*", "doc", "html"))
     if not found:
-        sys.exit("haskell-dev: cabal haddock left no pages in %s" % CABAL_DOCS_DIR)
+        sys.exit("haskell-dev: cabal haddock left no pages in %s" % how.docs_folder)
     dist = os.path.dirname(os.path.dirname(found[0]))
-    return check_docs(printed, settings.generated_modules, dist, cabal_dependency_modules)
+    return check_docs(printed, settings.generated_modules, dist, lambda own: cabal_dependency_modules(own, how))
 
 
-def cabal_dependency_modules(own):
+def cabal_dependency_modules(own, how=PLAIN_CABAL):
     """The modules that the dependencies of the package expose, apart from the modules of `own`: the
     packages of the plan of the documentation build, read with ghc-pkg from the databases of GHC and of the
-    store of Cabal"""
-    with open(os.path.join(CABAL_DOCS_DIR, "cache", "plan.json")) as plan:
+    store of Cabal. In the development shell of a flake, GHC's own database has them all."""
+    with open(os.path.join(how.docs_folder, "cache", "plan.json")) as plan:
         planned = json.load(plan)
     dependencies = {unit["pkg-name"] for unit in planned["install-plan"] if "pkg-name" in unit}
-    store = subprocess.check_output(["cabal", "path", "--store-dir"], text=True).strip()
-    version = subprocess.check_output(["ghc", "--numeric-version"], text=True).strip()
-    command = ["ghc-pkg", "--global"]
+    # one call, in the shell when there is one: each `nix develop` evaluates the flake
+    script = 'printf "%s\\n" "$(cabal path --store-dir)" "$(ghc --numeric-version)"'
+    store, version = subprocess.check_output(list(how.run) + ["sh", "-c", script], text=True).split("\n")[:2]
+    command = list(how.run) + ["ghc-pkg", "--global"]
     database = os.path.join(store, "ghc-" + version, "package.db")
     if os.path.isdir(database):  # none, while every dependency is one of GHC's own
         command.append("--package-db=" + database)
     fields = subprocess.check_output(command + ["field", "*", "name,exposed-modules"], text=True)
     return modules_of_packages(fields, dependencies) - own
-
 
 if __name__ == "__main__":
     main()

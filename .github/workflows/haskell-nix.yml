@@ -1,8 +1,8 @@
 name: Haskell with Nix
 
-# The CI of a Haskell package of jprupp whose flake has the outputs of
-# haskell-dev's Nix mode (README, "haskell-dev"): dev-tests, release-tests
-# and docs. Each package calls it from its own workflow:
+# The CI of a Haskell package of jprupp whose flake has the development
+# shell of haskell-dev's Nix mode (README, "haskell-dev"). Each package
+# calls it from its own workflow:
 #
 #   jobs:
 #     nix:
@@ -11,10 +11,10 @@ name: Haskell with Nix
 #         docs-check: true
 #
 # It installs Nix, gives it the binary cache of the project beside
-# cache.nixos.org, and runs `haskell-dev test --nix`: Nix builds the
-# package's test program (its dependencies come from the caches) and
-# haskell-dev runs it in several processes, as on one's own machine. No
-# Stack and no Cabal.
+# cache.nixos.org, and runs `haskell-dev test --nix`: Cabal builds the
+# package's test program in the flake's development shell (its
+# dependencies come from the caches) and haskell-dev runs it in several
+# processes, as on one's own machine. No Stack, and nothing from Hackage.
 #
 # The cache is given to the Nix daemon in its own settings, so the flake's
 # nixConfig need not be trusted. Its key is the one that signs every file
@@ -32,7 +32,7 @@ on:
         type: number
         default: 120
       release:
-        description: Test the release-tests output (the release's optimisation) instead of dev-tests
+        description: Test the build with the release's optimisation
         type: boolean
         default: false
       docs-check:
@@ -71,7 +71,7 @@ jobs:
           VARIABLES: ${{ inputs.env }}
         run: printf '%s\n' "$VARIABLES" >> "$GITHUB_ENV"
 
-      # Built by Nix, run by haskell-dev: one process for each spec module,
+      # Built by Cabal in the flake's shell, run by haskell-dev: one process for each spec module,
       # the failures printed at the end
       - name: Build and run the tests
         env:
