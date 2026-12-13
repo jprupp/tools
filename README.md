@@ -14,8 +14,16 @@ git clone https://github.com/jprupp/tools.git ~/Source/tools
 export PATH="$HOME/Source/tools:$PATH"   # in ~/.bashrc
 ```
 
-`haskell-dev` needs Python 3.11 or later, and nothing outside its standard
-library. The other scripts need bash.
+What each script needs on the machine:
+
+| Script | Language | Programs it needs |
+| --- | --- | --- |
+| `haskell-dev` | Python 3.11 or later, standard library only | `stack`; `cabal` and `nix` for those builders |
+| `haskell-release` | Python 3.11 or later (`tomllib`) | `stack`, `curl`, `tar` |
+| `haskell-format` | bash | `ormolu` |
+| `check-long-lines` | Python | `git` |
+| `check-stack-paths`, `drop-git-deps`, `stack-ci` | bash | `stack` |
+| `ci-local` | bash, Python | `podman` (or `qemu` and `genisoimage` with `--vm`), `rsync`, `flock` |
 
 ## The packages they expect
 
@@ -46,12 +54,12 @@ that asks for it (`docs-check`).
 ```sh
 haskell-dev build                   # build the package and its tests
 haskell-dev test                    # build, then run every test
+haskell-dev test --nix              # the suite built by Cabal in the flake's shell (below): day to day
 haskell-dev test Psbt Block         # the specs whose module name has a word
 haskell-dev test --match "/Haskoin.Block/asert/"
 haskell-dev test --release           # the same tests on the build that is released
-haskell-dev test --no-build --stack-option=--nix   # the suite as built, no build
+haskell-dev test --no-build --stack-option=--no-nix   # the suite as built, no build
 haskell-dev docs                    # build the documentation and check it
-haskell-dev test --nix              # the same, Cabal in the flake's shell (below): day to day
 ```
 
 - **`build`** compiles without optimisation, eight modules at a time, much
@@ -84,7 +92,7 @@ haskell-dev test --nix              # the same, Cabal in the flake's shell (belo
   with `stack path --dist-dir` in the work folder (that of `--release` with
   it): CI runs it after its own `stack build --test --no-run-tests`. Each
   `--stack-option` goes to every call of Stack, before its command, as
-  `--stack-option=--nix` for a build made with `stack --nix`.
+  `--stack-option=--no-nix` for a build made as CI does.
 - **`docs`** builds the Haddock documentation in a work folder of its own,
   `.stack-work-docs`, so that the build of `haskell-dev build` stays valid.
   Add that folder to `.gitignore`. Then it checks the documentation, and
@@ -131,8 +139,9 @@ links in its comments. It adds three mistakes that Haddock says
 nothing of:
 
 - a link that leads nowhere, such as a word in double quotes that is not the
-  name of a module of the package or of one of its dependencies (Stack lists
-  the dependencies and `ghc-pkg` their modules);
+  name of a module of the package or of one of its dependencies (with the Stack builder, Stack lists
+  the dependencies and `ghc-pkg` their modules; the Cabal and Nix builders
+  read `plan.json`);
 - `t'Name'` or `v'Name'` written right after a character that is no space,
   as in `(t'Name')`: the page shows the letter;
 - a path written with plain slashes, as `m/44'/0'`: the page shows the text
@@ -159,7 +168,7 @@ problems wants.
 **Settings.** What sets a package apart is in `haskell-dev.toml`, at the root
 of its repository. The file is optional, and so is each setting. Most are
 a list of patterns for names of modules, where `*` stands for any text, and
-`test-jobs` is a number:
+`test-jobs` is a number; `builder` names the builder:
 
 ```toml
 # The spec modules that take most of the time of the tests
@@ -170,6 +179,9 @@ generated-modules = ["Haskoin.Wallet.Schema.V*"]
 
 # The test processes run at once
 test-jobs = 16
+
+# The builder of the package, in place of Stack
+builder = "nix"
 ```
 
 - **`slow-specs`**: each group of these spec modules is a share of its own,
@@ -179,7 +191,8 @@ test-jobs = 16
   without a destination in these modules. Haddock has no place in a page for
   some of the names that generated code refers to, as with a schema of
   persistent, and nothing in the sources can change that.
-
+- **`builder`**: `stack`, `nix` or `cabal`. The flags `--stack`, `--nix` and
+  `--cabal` override it.
 - **`test-jobs`**: how many test processes run at once when `--jobs` is not
   given, in place of 8. The right count belongs to the package and not to
   the tool: tests that mostly wait, on nodes in containers for one, gain
@@ -346,7 +359,7 @@ after a new pin.
 The commands of the build and test steps of the shared workflow (below),
 one a step, so that the workflow and `ci-local` run the same ones:
 `stack-ci --no-nix dependencies`, then `package`, `haddock` and `tests`
-(and `apt` and `nixpkgs`, of the steps before). The first of the pair is
+(and `apt`, of the step before). The first of the pair is
 `--nix` or `--no-nix`, for Stack; `BENCH=true` adds the benchmarks to each
 build, and `PACKAGES` names the Ubuntu packages of `apt`. Together the three
 builds are the build of `stack build --test --haddock --no-haddock-deps`,
@@ -354,9 +367,9 @@ cut so that each shows its time. The `haddock` step runs Haddock every
 time (`--force-dirty`): after a build without `--haddock`, Stack can take
 the documentation of an earlier build as current and skip it. It configures
 the package again, and GHC finds every module up to date. `tests` is
-`haskell-dev test --no-build`: the built suite in several processes, one for
-each processor at most (fewer when the package's `test-jobs` says so), and
-the failures printed at the end. A package whose suite is not an hspec
+`haskell-dev test --no-build`: the built suite in several processes (8, or
+the package's `test-jobs`, never more than the processors), and the failures
+printed at the end. A package whose suite is not an hspec
 suite named `spec` runs it in one process instead, as `stack build --test`
 does.
 
@@ -372,7 +385,7 @@ ci-local --apt "libsecp256k1-dev pkg-config" --bench --docs \
 ```
 
 The options repeat the workflow's inputs (`--apt`, `--bench`, `--docs`,
-`--line-length`, `--env`); `--job os`, `nix` or `lines` runs one job, and
+`--line-length`, `--env`); `--job os` or `lines` runs one job, and
 `--commit` tests a commit other than `HEAD`. `ci-local --help` lists them
 all. A job of a package's own workflow, next to the call of the shared
 one, calls scripts of the package; `--job script` runs them in the same
@@ -412,8 +425,7 @@ places:
   for your user, `qemu-system-x86_64`, `qemu-img` and `genisoimage`, and no
   root. One machine per job kind is kept, so its caches persist.
 
-The `nix` job builds and tests with `stack --nix`; the shared Stack workflow
-does not run it. The `os` and `nix` jobs run at the same time, each in its
+The `os` and `lines` jobs run at the same time, each in its
 own container or machine; `--serial` runs them one after the other, for a
 machine short of memory (two machines take `--vm-memory` each). Caches,
 machines, checkouts and logs live in `~/.cache/ci-local` (or `--home DIR`).
@@ -449,10 +461,9 @@ It builds and tests the package once with Stack, against the C libraries
 that Ubuntu packages, with `--no-nix`. It is the only battery
 of this workflow: what is heavier, or repeats it in another setting (a
 build with Nix, an install of containers), is run on one's own machine
-before a release, as `haskell-nix.yml` below is for a package with a
-development shell. The job builds the dependencies, the package and its
+before a release. The job builds the dependencies, the package and its
 documentation in steps of their own, then runs the test suite in several
-processes, one for each processor of the runner at most (`stack-ci`). It
+processes (`stack-ci`, as `haskell-dev test` does). It
 builds the Haddock documentation, so broken markup fails CI, and runs
 `check-stack-paths` first. A cache restored from another `stack.yaml.lock`
 loses its packages from git first
@@ -478,21 +489,14 @@ problem that `known-doc-problems.txt` does not list. It builds the library
 once more, in the work folder of the documentation, which takes some
 minutes.
 
+The checks of the workflow appear on GitHub as the name of the caller's job
+(`stack`), then the name of the job: `stack / Stack with OS libraries` and,
+with `line-length`, `stack / No long line added`.
+
 The workflow asks for a token that can only read the repository. The
 actions of other parties than GitHub are pinned by commit, with their tag
 in a comment: a tag can be moved to other code, a commit cannot. Move a pin
 by hand to take a new release of such an action.
-
-`.github/workflows/haskell-nix.yml` is the same with Nix, for a package
-whose flake has the development shell of `haskell-dev --nix`: it installs
-Nix, gives its daemon the binary cache of the project
-(`packages.haskoin.com/nix`, and the key that signs it), and runs `haskell-dev test --nix`, then
-`haskell-dev docs --nix` with `docs-check`. Its inputs are `env`,
-`timeout-minutes`, `docs-check` and `release` (test the build with the
-optimisation of the release).
-
-Its checks are named `stack / Stack with OS libraries` and, with
-`line-length`, `stack / No long line added`.
 
 A change here reaches every package at its next run, since they call the
 workflow at `master`: run a package's CI by hand (`workflow_dispatch`) after
