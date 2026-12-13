@@ -1,7 +1,7 @@
 name: CI
 
-# Lints the scripts and the workflows of this repository. The packages that
-# use them test them for real: a broken script fails their CI or release.
+# Lints the scripts and the workflows of this repository, and runs the tests
+# of the scripts. The packages that use them test them for real: a broken script fails their CI or release.
 
 on:
   push:
@@ -19,17 +19,19 @@ jobs:
 
       # shellcheck is on the runner
       - name: shellcheck
-        run: shellcheck haskell-release haskell-format check-stack-paths stack-ci drop-git-deps ci-local ci-local.d/steps/job.sh
+        run: >
+          shellcheck haskell-release haskell-format check-stack-paths stack-ci
+          drop-git-deps ci-local ci-local.d/steps/job.sh
 
       # The Python scripts: a package runs them in its CI only when it asks
       # for the checks, so at least make sure that they parse
       - name: Python syntax
         run: python3 -m py_compile haskell-dev check-long-lines
 
-      # The documentation check of haskell-dev, on made-up output of Haddock,
-      # and its settings
-      - name: Tests of haskell-dev
+      # The tests of the scripts: the documentation check of haskell-dev on
+      # made-up output of Haddock, its settings, haskell-release and ci-local
+      - name: Tests of the scripts
         run: python3 -m unittest discover -s tests -v
 
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color

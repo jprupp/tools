@@ -14,8 +14,7 @@ name: Haskell with Stack
 # of stack-ci, which ci-local runs too; the tests run in several processes.
 # It is the only battery of this workflow. What is heavier, or repeats it in
 # another setting (a build with Nix, an install of containers), is run on
-# one's own machine before a release, not here; haskell-nix.yml is the same
-# with Nix, for a package with a development shell.
+# one's own machine before a release, not here.
 #
 # The job also builds the Haddock documentation, so broken markup fails CI,
 # and first rejects a stack.yaml that names a local path
@@ -169,9 +168,8 @@ jobs:
           BENCH: ${{ inputs.bench }}
         run: .jprupp-tools/stack-ci --no-nix haddock
 
-      # The built suite, in one process for each processor of the runner at most
-      # (haskell-dev test --no-build): in one process it took a quarter of
-      # an hour for some packages. The failures are printed at the end.
+      # The built suite, in several processes as haskell-dev test does
+      # (--no-build). The failures are printed at the end.
       - name: Run the tests
         run: .jprupp-tools/stack-ci --no-nix tests
 
