@@ -10,7 +10,7 @@
 # Why: Stack names a package that it built from git by its version, its
 # flags and the names of its dependencies, not by its commit. Pin a new
 # commit of haskoin-core, and the new build of it has the name of the old
-# one. A package built against the old one, haskoin-store-data from git,
+# one. A package built against the old one, haskoin-store from git,
 # say, keeps its name too, and Stack takes it as built. Its library then
 # asks for code of haskoin-core that the new build does not have, and the
 # link fails on an undefined symbol. A CI cache restored from another
