@@ -1,7 +1,7 @@
 # tools
 
 Scripts for the Haskell packages of [jprupp](https://github.com/jprupp) on
-GitHub, such as haskoin-core, haskoin-node and haskoin-store. Each works on
+GitHub, such as haskoin-core and haskoin-store. Each works on
 the git repository of the directory that it is run from, so one copy serves
 every package.
 
@@ -20,7 +20,7 @@ library. The other scripts need bash.
 ## The packages they expect
 
 One package at the root of its repository, described by `package.yaml`
-(hpack) and built with [Stack](https://haskellstack.org), released from the
+(hpack) and released with [Stack](https://haskellstack.org), from the
 branch `master`, which is on GitHub as `origin`. Its `CHANGELOG.md` has a
 heading for each version, `## [1.2.3]` or `## 1.2.3`, followed by anything.
 
@@ -34,7 +34,9 @@ in `app`, and the tests in one [hspec](https://hspec.github.io/) suite named
 
 The loop of work on the code: build, test, and check the documentation, each
 much faster than the plain Stack command. It is for the time between two
-commits. It changes nothing in what is released: `stack build`, `stack test`
+commits: build in the Nix development shell (`builder = "nix"`, or `--nix`)
+and run one pass of `haskell-dev test` there. The suites of Stack, of plain
+Cabal and of `nix build` run only before a release. It changes nothing in what is released: `stack build`, `stack test`
 and `stack bench` still build with optimisation, and CI builds with them.
 CI runs two parts of `haskell-dev`: the tests of its own build, in several
 processes (`test --no-build`), and the documentation check, for a package
@@ -48,12 +50,11 @@ haskell-dev test --match "/Haskoin.Block/asert/"
 haskell-dev test --release           # the same tests on the build that is released
 haskell-dev test --no-build --stack-option=--nix   # the suite as built, no build
 haskell-dev docs                    # build the documentation and check it
-haskell-dev test --nix              # the same, Cabal in the flake's shell (below)
+haskell-dev test --nix              # the same, Cabal in the flake's shell (below): day to day
 ```
 
-- **`build`** compiles without optimisation, eight modules at a time: about
-  30 seconds for a clean build of haskoin-core, against 170 with
-  `stack build --test`. Do not mix it with a plain `stack build` in one
+- **`build`** compiles without optimisation, eight modules at a time, much
+  faster than `stack build --test`. Do not mix it with a plain `stack build` in one
   folder. Stack does not see the change of flags: when no source has changed
   since the other kind of build, it builds nothing and keeps the objects of
   the other flags, so a plain `stack build --test` right after
@@ -64,8 +65,8 @@ haskell-dev test --nix              # the same, Cabal in the flake's shell (belo
   Never time code with `haskell-dev`: a benchmark needs `stack bench`, which
   configures the package again and so compiles it with optimisation.
 - **`test`** runs the test binary as several processes at once, each on its
-  share of the specs, and reports them as one run: 5 to 10 seconds for
-  haskoin-core, against 30 in one process. It starts the shares that took
+  share of the specs, and reports them as one run, sooner than one process
+  that runs the tests one at a time. It starts the shares that took
   longest last time first. Each process has a temporary folder of its own
   (`TMPDIR`). `--seed` runs a failure again, `--jobs` sets how many processes
   run, and `--match` runs the tests of a path in one process, with the usual
@@ -114,7 +115,8 @@ binary caches of the flake, never from Hackage. When the flake has no such shell
 and it stops on a source file that git does not know: Nix sees only what
 git tracks, and a new spec module left out would just not run (`git add -N
 FILE` is enough). `nix build` of the flake stays the build of the whole
-package in Nix's sandbox, with its tests: the check before a push.
+package in Nix's sandbox, with its tests: a check for before a release, not
+for every push.
 
 **The documentation check.** Haddock prints hundreds of warnings about the
 names of the dependencies, whose documentation is not built here, and a

@@ -7,20 +7,26 @@
     haskell-dev test --match "/Haskoin.Block/asert/"
     haskell-dev test --release     the same on the build that is released
     haskell-dev test --no-build --stack-option=--nix
-                                   run the suite that `stack --nix build --test` built
+                                   run the suite that `stack --nix build --test` built (CI)
     haskell-dev docs               build the Haddock documentation
     haskell-dev test --nix         build with Cabal in the flake's shell, not Stack (also --stack, --cabal)
 
+Day to day, build in the Nix development shell (`builder = "nix"` in
+haskell-dev.toml, or --nix) and run ONE pass of `haskell-dev test` between
+releases. The suites of Stack, of plain Cabal and of `nix build` run only
+before a release.
+
 It works on the package of the git repository of the current directory, so
 one copy serves every package. It expects the layout of the packages of
-jprupp on GitHub: one package at the root of the repository, built with
-Stack, with the library in src, the programs in app, and the tests in one
+jprupp on GitHub: one package at the root of the repository, with the
+library in src, the programs in app, and the tests in one
 hspec suite named spec.
 
 It builds with one of three builders, the `builder` of haskell-dev.toml (Stack
 without one), or --nix, --stack or --cabal for one run:
 
-stack   the default: the commands below, in the work folders of Stack.
+stack   the default of a package whose haskell-dev.toml names none: the
+        commands below, in the work folders of Stack.
 nix     the commands of cabal below, run in the development shell of the
         flake of the package (`nix develop --command cabal ...`), in build
         folders of their own, dist-haskell-dev-nix (-release, -docs). The
@@ -28,8 +34,8 @@ nix     the commands of cabal below, run in the development shell of the
         flake and its binary caches, and it compiles only the modules that
         changed. The flake needs devShells.<system>.default, with
         cabal-install and hpack beside GHC, and a CABAL_CONFIG that names
-        no Hackage, so that Cabal downloads nothing. hpack writes the .cabal file from package.yaml
-        first, as Stack would. Nix sees only the files git knows: a new
+        no Hackage, so that Cabal downloads nothing. hpack writes the
+        .cabal file from package.yaml first, as Stack would. Nix sees only the files git knows: a new
         file must be added first (git add -N is enough), and the run stops
         when one is not.
 cabal   `cabal build`, `cabal list-bin` and `cabal haddock`, in build folders of
@@ -41,19 +47,16 @@ This script is for work on the code. It changes nothing in what is
 released: `stack build`, `stack test` and `stack bench` still build the
 package with optimisation.
 
-Why each command is faster than the plain one, with the timings of
-haskoin-core:
+Why each command is faster than the plain one:
 
-build   compiles without optimisation, eight modules at a time. A clean
-        build takes about 30 seconds this way, and about 170 with
-        `stack build --test`. Use this command every time: after a plain
-        `stack build` in the same folder, either command compiles
-        everything again, since the flags changed.
+build   compiles without optimisation, eight modules at a time. Use this
+        command every time: after a plain `stack build` in the same folder,
+        either command compiles everything again, since the flags changed.
 
 test    runs the test binary as several processes at once, each on its
-        share of the specs. One process runs one test at a time, and takes
-        about 30 seconds for all of them. Eight processes take 5 to 10.
-        Each process gets a temporary folder of its own.
+        share of the specs: one process runs one test at a time, so
+        several finish sooner. Each process gets a temporary folder of
+        its own.
 
         With --release the tests are those of the released code: the
         build of `stack test`, with optimisation, in a work folder of its
@@ -69,7 +72,7 @@ test    runs the test binary as several processes at once, each on its
         --nix or --no-nix, which can change where the build is.
 
 docs    builds the documentation in a work folder of its own,
-        .stack-work-docs, in about 15 seconds. `stack haddock` in the
+        .stack-work-docs. `stack haddock` in the
         usual folder compiles the whole library again, and so does the
         next `stack build` after it. Then it checks the documentation, and
         fails when the check finds something: see `check_docs`. A package
@@ -163,7 +166,8 @@ NUMBER_SETTINGS = {
 }
 # The settings that are one of a few words, the first of them the default
 CHOICE_SETTINGS = {
-    # What builds the package: Stack, `nix build` of its flake, or Cabal
+    # What builds the package: Stack, Cabal in the Nix development shell of
+    # its flake, or plain Cabal
     "builder": ("builder", BUILDERS),
 }
 Settings = collections.namedtuple(
@@ -399,9 +403,8 @@ def build_release(options=()):
 def docs(settings):
     """Build the documentation, show what Haddock prints, then check it.
 
-    Haddock is made to run on every module each time, which takes about 15
-    seconds on haskoin-core. Without that it runs only on what changed, or
-    not at all, and its warnings about the other modules are missing from
+    Haddock is made to run on every module each time. Without that it runs
+    only on what changed, or not at all, and its warnings about the other modules are missing from
     the check.
     """
     stack = subprocess.Popen(
@@ -1133,6 +1136,7 @@ def cabal_dependency_modules(own, how=PLAIN_CABAL):
         command.append("--package-db=" + database)
     fields = subprocess.check_output(command + ["field", "*", "name,exposed-modules"], text=True)
     return modules_of_packages(fields, dependencies) - own
+
 
 if __name__ == "__main__":
     main()
