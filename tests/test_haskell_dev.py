@@ -1,4 +1,5 @@
-"""Tests of the documentation check of haskell-dev, on made-up output of Haddock and ghc-pkg, and of its settings.
+"""Tests of haskell-dev: the documentation check on made-up output of Haddock and ghc-pkg, its settings, the
+builders, the test processes and the summary of a run.
 
 Run them from the root of the repository: python3 -m unittest discover -s tests
 """
@@ -67,9 +68,9 @@ class HaddockWarnings(unittest.TestCase):
         self.assertEqual(dev.haddock_warnings(printed, OWN, ["*.Common"]), [])
 
 
-FIELDS = """name: haskoin-node
-exposed-modules: Haskoin.Node Haskoin.Node.Address
-                 Haskoin.Node.Peer
+FIELDS = """name: made-up
+exposed-modules: Made.Up Made.Up.Address
+                 Made.Up.Peer
 name: base
 exposed-modules:
     Control.Applicative, Control.Arrow,
@@ -84,11 +85,11 @@ exposed-modules: Haskoin.Store
 class ModulesOfPackages(unittest.TestCase):
     def test_the_modules_of_the_packages_named_only(self):
         self.assertEqual(
-            dev.modules_of_packages(FIELDS, {"haskoin-node", "base", "haskoin-store"}),
+            dev.modules_of_packages(FIELDS, {"made-up", "base", "haskoin-store"}),
             {
-                "Haskoin.Node",
-                "Haskoin.Node.Address",
-                "Haskoin.Node.Peer",
+                "Made.Up",
+                "Made.Up.Address",
+                "Made.Up.Peer",
                 "Control.Applicative",
                 "Control.Arrow",
                 "Data.List",
@@ -106,8 +107,8 @@ def page(links=(), anchors=()):
 
 class BrokenLinks(unittest.TestCase):
     def test_a_link_to_a_module_of_a_dependency(self):
-        pages = {"Haskoin-Store-Web.html": page(["Haskoin-Node-Peer.html"])}
-        self.assertEqual(dev.broken_links(pages, {"Haskoin.Node.Peer"}), [])
+        pages = {"Haskoin-Store-Web.html": page(["Made-Up-Peer.html"])}
+        self.assertEqual(dev.broken_links(pages, {"Made.Up.Peer"}), [])
 
     def test_a_link_into_the_installed_documentation_of_a_dependency(self):
         # as Haddock writes them under Nix, where the dependencies have documentation
@@ -119,7 +120,7 @@ class BrokenLinks(unittest.TestCase):
 
     def test_a_link_to_a_module_that_no_package_has(self):
         pages = {"Haskoin-Store-Web.html": page(["Haskoin-Store-Gone.html"])}
-        self.assertEqual(len(dev.broken_links(pages, {"Haskoin.Node.Peer"})), 1)
+        self.assertEqual(len(dev.broken_links(pages, {"Made.Up.Peer"})), 1)
 
     def test_a_link_to_an_anchor_that_an_own_page_lacks(self):
         pages = {
@@ -130,10 +131,6 @@ class BrokenLinks(unittest.TestCase):
             dev.broken_links(pages, set()),
             ["Haskoin.Store.Web: a link to Haskoin-Store-Common.html#t:Limit, which that page does not have"],
         )
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class SettingsOfAPackage(unittest.TestCase):
@@ -231,11 +228,11 @@ class JobsOfATestRun(unittest.TestCase):
 
 class ABuiltSuite(unittest.TestCase):
     def test_the_options_of_ci(self):
-        argv = ["haskell-dev", "test", "--no-build", "--stack-option=--nix"]
+        argv = ["haskell-dev", "test", "--no-build", "--stack-option=--no-nix"]
         with mock.patch("sys.argv", argv):
             args = dev.arguments()
         self.assertTrue(args.no_build)
-        self.assertEqual(args.stack_option, ["--nix"])
+        self.assertEqual(args.stack_option, ["--no-nix"])
 
     def test_the_binary_is_found_with_the_options_of_its_build(self):
         with mock.patch.object(dev.subprocess, "check_output", return_value="dist\n") as path:
@@ -254,3 +251,7 @@ class TheColoursOfHspec(unittest.TestCase):
     def test_a_coloured_summary(self):
         found = dev.summary_of("Finished\n\x1b[31m1575 examples, 2 failures, 1 pending\x1b[0m\n")
         self.assertEqual(found.groups(), ("1575", "2", "1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

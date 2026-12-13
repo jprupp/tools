@@ -6,8 +6,8 @@
     haskell-dev test Psbt Block    run the specs whose module name has a word
     haskell-dev test --match "/Haskoin.Block/asert/"
     haskell-dev test --release     the same on the build that is released
-    haskell-dev test --no-build --stack-option=--nix
-                                   run the suite that `stack --nix build --test` built (CI)
+    haskell-dev test --no-build --stack-option=--no-nix
+                                   run the suite that CI built (`stack-ci`)
     haskell-dev docs               build the Haddock documentation
     haskell-dev test --nix         build with Cabal in the flake's shell, not Stack (also --stack, --cabal)
 
@@ -50,8 +50,9 @@ package with optimisation.
 Why each command is faster than the plain one:
 
 build   compiles without optimisation, eight modules at a time. Use this
-        command every time: after a plain `stack build` in the same folder,
-        either command compiles everything again, since the flags changed.
+        command every time: do not mix it with a plain `stack build` in the same
+        folder. Stack does not see the change of flags: it builds nothing
+        until a source changes, and keeps the objects of the other flags.
 
 test    runs the test binary as several processes at once, each on its
         share of the specs: one process runs one test at a time, so
@@ -73,10 +74,11 @@ test    runs the test binary as several processes at once, each on its
 
 docs    builds the documentation in a work folder of its own,
         .stack-work-docs. `stack haddock` in the usual folder compiles the
-        whole library again, and so does the next `stack build` after it. Then it checks the documentation, and
-        fails when the check finds something: see `check_docs`. A package
-        with problems from before lists them in known-doc-problems.txt, and
-        the check then fails only on a new one: see `report_against_known`.
+        whole library again, and so does the next `stack build` after it.
+        Then it checks the documentation, and fails when the check finds
+        something: see `check_docs`. A package with problems from before
+        lists them in known-doc-problems.txt, and the check then fails only
+        on a new one: see `report_against_known`.
 
 Never time the code with this build: a benchmark needs optimisation.
 
@@ -184,7 +186,6 @@ GENERATED_NAME = "Rep_"
 # longest ones first. It sits in the work folder of its build, which git
 # ignores: the two builds do not take the same time.
 TIMES_NAME = "dev-test-times.json"
-TIMES_FILE = os.path.join(WORK_DIR, TIMES_NAME)
 
 # A line of the listing that is a test: it ends with its result
 TEST_LINE = re.compile(r"\[.\](?: \(\d+ms\))?$")
@@ -237,7 +238,7 @@ PROJECT_FILES = {"stack": "stack.yaml", "nix": "flake.nix", "cabal": "*.cabal"}
 
 
 def builder_of(asked, setting):
-    """The builder of this run: the one of the flag --nix or --stack, or else that of the settings"""
+    """The builder of this run: the one of the flag --nix, --stack or --cabal, or else that of the settings"""
     return asked or setting
 
 
@@ -765,7 +766,7 @@ def lines_with_bare_slash(lines):
 # test
 
 
-def test_binary(work_dir=WORK_DIR, options=()):
+def test_binary(work_dir, options):
     """The test binary of the build of a work folder, with the options of stack of that build, as --nix: they
     can change its place. Run from the root of the repository, it finds its files."""
     command = ["stack"] + list(options) + ["--work-dir", work_dir, "path", "--dist-dir"]
@@ -782,7 +783,7 @@ def run_in_one_process(spec, patterns, seed):
     return subprocess.call([spec, "--seed", str(seed)] + matches)
 
 
-def test(spec, slow, names, jobs, seed, times_file=TIMES_FILE):
+def test(spec, slow, names, jobs, seed, times_file):
     """Run the specs of the modules the names pick, or every one, in several processes, and report as one run.
 
     The exit code is 0 when every test passed and every test of the
@@ -855,7 +856,7 @@ def longest_first(shares, last):
     return sorted(shares, key=lambda share: -last.get(share.pattern, float("inf")))
 
 
-def last_times(times_file=TIMES_FILE):
+def last_times(times_file):
     """How long each share took last time, in seconds by pattern. Nothing when no run was timed yet."""
     try:
         with open(times_file) as handle:
@@ -864,7 +865,7 @@ def last_times(times_file=TIMES_FILE):
         return {}
 
 
-def remember_times(runs, times_file=TIMES_FILE):
+def remember_times(runs, times_file):
     """Keep how long each share took, for the order of the next run"""
     times = last_times(times_file)
     times.update({run.share.pattern: round(run.seconds, 2) for run in runs})
@@ -1041,12 +1042,11 @@ def generate_cabal_file():
 
 # How the Cabal builder runs: the command before each program it calls, as `nix develop --command`; the
 # build folders of Cabal, each apart from dist-newstyle and from the others, as Stack has its work folders
-# (the development build, the one with optimisation, and the one of the documentation); and the flags of
-# every call of cabal
-CabalRun = collections.namedtuple("CabalRun", ["run", "folder", "release_folder", "docs_folder", "flags"])
+# (the development build, the one with optimisation, and the one of the documentation)
+CabalRun = collections.namedtuple("CabalRun", ["run", "folder", "release_folder", "docs_folder"])
 
 # Cabal of the machine, which takes the dependencies from Hackage
-PLAIN_CABAL = CabalRun((), "dist-haskell-dev", "dist-haskell-dev-release", "dist-haskell-dev-docs", ())
+PLAIN_CABAL = CabalRun((), "dist-haskell-dev", "dist-haskell-dev-release", "dist-haskell-dev-docs")
 
 # Cabal in the development shell of the flake, whose GHC has every dependency. The shell's configuration
 # of Cabal (CABAL_CONFIG) names no Hackage, so Cabal downloads nothing: its one repository is a folder of
@@ -1057,14 +1057,13 @@ NIX_CABAL = CabalRun(
     "dist-haskell-dev-nix",
     "dist-haskell-dev-nix-release",
     "dist-haskell-dev-nix-docs",
-    (),
 )
 
 
 def cabal_flags(release, how=PLAIN_CABAL):
     """The flags of every call of cabal for the development build, or for the one with optimisation"""
     folder = how.release_folder if release else how.folder
-    flags = ["--builddir", folder, "--enable-tests"] + list(how.flags)
+    flags = ["--builddir", folder, "--enable-tests"]
     if not release:
         flags += ["--disable-optimization", "--ghc-options=-j%d" % min(MOST_JOBS, os.cpu_count() or 1)]
     return flags
@@ -1101,7 +1100,7 @@ def docs_cabal(settings, how=PLAIN_CABAL):
     reads in the databases of GHC and of the store of Cabal, for the
     packages of the plan of this build.
     """
-    command = list(how.run) + ["cabal", "haddock", "--builddir", how.docs_folder, "--enable-tests"] + list(how.flags)
+    command = list(how.run) + ["cabal", "haddock", "--builddir", how.docs_folder, "--enable-tests"]
     cabal = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     printed = []
     for line in cabal.stdout:
