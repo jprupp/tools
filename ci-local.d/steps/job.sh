@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The steps of one job of the shared workflow haskell-stack.yml, run inside the
 # runner container by ci-local, from the root of the checkout. Read the workflow
-# next to it: each block here names the step it replays.
+# next to it: each block here names the step it replays (the job of a package's
+# own workflow, "script", excepted).
 #
-#   job.sh os|nix|lines|script
+#   job.sh os|lines|script
 #
 # Settings come from the environment: PACKAGES, BENCH (true or false), DOCS
 # (true or false), LIMIT, BASE, EXTRA_ENV (NAME=value a line), SCRIPTS (a
@@ -68,7 +69,7 @@ setup_stack() {
   stack --version
 }
 
-# The build and test steps of both jobs, as the workflow has them
+# The build and test steps of the os job, as the workflow has them
 build_and_test() {
   step "Build the dependencies"
   ci "$1" dependencies
@@ -112,48 +113,8 @@ job_os() {
   build_and_test --no-nix
   if [ "$DOCS" = true ]; then
     step "Check the documentation"
-    python3 "$tools/haskell-dev" docs
+    python3 "$tools/haskell-dev" docs --stack
   fi
-}
-
-job_nix() {
-  reject_local_paths
-  step "Install Nix"
-  if [ -d /run/systemd/system ]; then
-    # a machine with systemd, as a runner: the multi-user install of
-    # cachix/install-nix-action, with the daemon
-    profile=/nix/var/nix/profiles/default
-    if [ ! -x "$profile/bin/nix" ]; then
-      curl -sSfL https://nixos.org/nix/install -o "$HOME/nix-install.sh"
-      sh "$HOME/nix-install.sh" --daemon --yes
-    fi
-  else
-    # a container has no systemd: the single-user installer, into the mounted /nix
-    # (the profile of the installer lives in the home folder, which is not kept: use Nix from the store)
-    if ! ls -d /nix/store/*-nix-[0-9]*/bin/nix > /dev/null 2>&1; then
-      curl -sSfL https://nixos.org/nix/install -o "$HOME/nix-install.sh"
-      sh "$HOME/nix-install.sh" --no-daemon --no-modify-profile
-    fi
-    nixes=(/nix/store/*-nix-[0-9]*/bin/nix)
-    profile=$(dirname "$(dirname "${nixes[0]}")")
-    mkdir -p "$HOME/.config/nix"
-    printf 'sandbox = true\nexperimental-features = nix-command\n' > "$HOME/.config/nix/nix.conf"
-  fi
-  export PATH="$profile/bin:$PATH"
-  export NIX_PATH=nixpkgs=channel:nixos-unstable
-  nix --version
-  set_environment
-  step "Resolve the nixpkgs revision"
-  version=$(ci --nix nixpkgs)
-  echo "nixpkgs $version"
-  setup_stack
-  step "Drop cached Setup programs"
-  rm -rf ~/.stack/setup-exe-cache
-  if [ ! -d "$HOME/.stack/snapshots" ]; then
-    step "Drop packages from git"
-    "$tools/drop-git-deps" stack --nix
-  fi
-  build_and_test --nix
 }
 
 # A job of the package's own workflow, which calls its own scripts: each
@@ -172,6 +133,5 @@ case $job in
   lines) job_lines ;;
   script) job_script ;;
   os) job_os ;;
-  nix) job_nix ;;
   *) echo "job.sh: unknown job $job" >&2; exit 2 ;;
 esac

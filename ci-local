@@ -14,7 +14,7 @@
 #   --docs            run the documentation check (docs-check: true)
 #   --line-length N   limit of the line check (default 0: no line check)
 #   --env "A=1"       a NAME=value for the build, repeatable (the env input)
-#   --job JOB         os, nix, lines, script or all (default all: the first three)
+#   --job JOB         os, lines, script or all (default all: lines and os)
 #   --script "CMD"    a command of the package to run from the root of its checkout,
 #                     repeatable: the steps of the job "script", for a job of the
 #                     package's own workflow, such as scripts/pod-test (each runs in
@@ -24,7 +24,7 @@
 #   --vm              run each job in a QEMU/KVM machine from the Ubuntu 26.04
 #                     cloud image instead of a container: Podman is then not
 #                     nested, as on a GitHub runner (a VM per job kind, kept
-#                     between runs, so Stack and Nix caches persist in it)
+#                     between runs, so the Stack cache persists in it)
 #   --vm-cpus N       virtual processors of the machine (default 8)
 #   --vm-memory SIZE  its memory (default 12G)
 #   --serial          run the jobs one after the other, not at the same time
@@ -37,10 +37,10 @@
 # Without --vm each job runs in a container of the image ci-local-runner
 # (ci-local.d/Containerfile, next to this script): Ubuntu 26.04, user
 # "runner" with sudo, and Podman inside, for tests that start containers. A
-# job has its own Stack, Nix and .stack-work caches under DIR/cache, kept
-# between runs as actions/cache would. The os and nix jobs run at the same
-# time, as on GitHub, each in its own container or machine (--serial runs
-# them one after the other); a lock serialises whole runs of ci-local.
+# job has its own Stack and .stack-work caches under DIR/cache, kept
+# between runs as actions/cache would. The lines and os jobs run at the
+# same time, each in its own container or machine (--serial runs them one
+# after the other); a lock serialises whole runs of ci-local.
 #
 # Prints PASS or FAIL for each job, with the log of it. Exit status: 0 only
 # if every job passed.
@@ -93,7 +93,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "${source:-}" ] || die "no SOURCE given (see --help)"
-case $job in os|nix|lines|script|all) ;; *) die "unknown job $job" ;; esac
+case $job in os|lines|script|all) ;; *) die "unknown job $job" ;; esac
 [ "$job" != script ] || [ -n "$scripts" ] || die "the job script needs at least one --script"
 case $source in /*|./*|../*) source=$(readlink -f "$source") ;; esac
 
@@ -282,7 +282,7 @@ run_job() {
     rev=$(git -C "$dir/src" rev-parse HEAD)
     echo "commit $rev"
     local cache=$home/cache/$name/$j
-    mkdir -p "$cache/stack" "$cache/nix" "$cache/containers"
+    mkdir -p "$cache/stack" "$cache/containers"
     local lines_base=${base:-$(git -C "$dir/src" rev-parse "$rev^")}
     if [ "$vm" = true ]; then
       run_in_vm "$j" "$dir/src" "$lines_base"
@@ -299,7 +299,6 @@ run_job() {
       -v "$dir/src:/work" -w /work \
       -v "$files/steps:/steps:ro" \
       -v "$cache/stack:/home/runner/.stack" \
-      -v "$cache/nix:/nix" \
       -v "$cache/containers:/home/runner/.local/share/containers" \
       -e PACKAGES="$apt" -e BENCH="$bench" -e DOCS="$docs" -e LIMIT="$limit" \
       -e BASE="$lines_base" -e EXTRA_ENV="$extra_env" -e SCRIPTS="$scripts" \
@@ -327,7 +326,7 @@ kill_machines() {
 trap kill_machines INT TERM
 
 jobs=$job
-[ "$job" = all ] && jobs="lines os nix"
+[ "$job" = all ] && jobs="lines os"
 [ "$limit" -gt 0 ] || jobs=${jobs/lines/}
 # What the jobs share is made once, before they start
 if [ "$vm" = true ]; then
