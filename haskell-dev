@@ -1122,9 +1122,11 @@ def cabal_dependency_modules(own, how=PLAIN_CABAL):
     with open(os.path.join(how.docs_folder, "cache", "plan.json")) as plan:
         planned = json.load(plan)
     dependencies = {unit["pkg-name"] for unit in planned["install-plan"] if "pkg-name" in unit}
-    # one call, in the shell when there is one: each `nix develop` evaluates the flake
-    script = 'printf "%s\\n" "$(cabal path --store-dir)" "$(ghc --numeric-version)"'
-    store, version = subprocess.check_output(list(how.run) + ["sh", "-c", script], text=True).split("\n")[:2]
+    # One call, in the shell when there is one: each `nix develop` evaluates the flake. `cabal path` writes
+    # a cache in its build folder, here the one of the documentation, not dist-newstyle.
+    script = 'printf "%s\\n" "$(cabal path --builddir "$1" --store-dir)" "$(ghc --numeric-version)"'
+    command = list(how.run) + ["sh", "-c", script, "sh", how.docs_folder]
+    store, version = subprocess.check_output(command, text=True).split("\n")[:2]
     command = list(how.run) + ["ghc-pkg", "--global"]
     database = os.path.join(store, "ghc-" + version, "package.db")
     if os.path.isdir(database):  # none, while every dependency is one of GHC's own
