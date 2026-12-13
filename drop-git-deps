@@ -51,7 +51,8 @@ for db in "$HOME"/.stack/snapshots/*/*/*/pkgdb; do
       # the library of the package, next to the database, by the id of the
       # package, which is the name of its file
       id=$(basename "$conf" .conf)
-      rm -rf "$(dirname "$db")"/lib/*/"$id" "$(dirname "$db")"/lib/*/libHS"$id"-*
+      snapshot=$(dirname "$db")
+      rm -rf "${snapshot:?}"/lib/*/"$id" "${snapshot:?}"/lib/*/libHS"$id"-*
       rm -f "$conf"
       dropped=1
     done

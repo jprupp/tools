@@ -52,6 +52,7 @@ set_environment() {
   [ -n "${EXTRA_ENV:-}" ] || return 0
   step "Set the environment"
   while IFS= read -r line; do
+    # shellcheck disable=SC2163 # $line is the whole assignment, NAME=value
     [ -n "$line" ] && export "$line"
   done <<< "$EXTRA_ENV"
 }
@@ -98,6 +99,7 @@ job_os() {
   set_environment
   setup_stack
   step "OS release"
+  # shellcheck source=/dev/null
   . /etc/os-release
   echo "OS release $ID-$VERSION_ID"
   # The cache is warm when ~/.stack and .stack-work came from an earlier run;
@@ -132,7 +134,8 @@ job_nix() {
       curl -sSfL https://nixos.org/nix/install -o "$HOME/nix-install.sh"
       sh "$HOME/nix-install.sh" --no-daemon --no-modify-profile
     fi
-    profile=$(dirname "$(dirname "$(ls -d /nix/store/*-nix-[0-9]*/bin/nix | head -1)")")
+    nixes=(/nix/store/*-nix-[0-9]*/bin/nix)
+    profile=$(dirname "$(dirname "${nixes[0]}")")
     mkdir -p "$HOME/.config/nix"
     printf 'sandbox = true\nexperimental-features = nix-command\n' > "$HOME/.config/nix/nix.conf"
   fi

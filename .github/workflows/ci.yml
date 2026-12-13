@@ -19,7 +19,7 @@ jobs:
 
       # shellcheck is on the runner
       - name: shellcheck
-        run: shellcheck haskell-release haskell-format check-stack-paths
+        run: shellcheck haskell-release haskell-format check-stack-paths stack-ci drop-git-deps ci-local ci-local.d/steps/job.sh
 
       # The Python scripts: a package runs them in its CI only when it asks
       # for the checks, so at least make sure that they parse

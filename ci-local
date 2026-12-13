@@ -196,8 +196,7 @@ boot_vm() {
     -display none -serial "file:$vmdir/$kind.console" \
     -daemonize -pidfile "$vmdir/$kind.pid" || return 1
   vm_pid=$(cat "$vmdir/$kind.pid")
-  local i
-  for i in $(seq 1 120); do
+  for _ in $(seq 1 120); do
     ssh "${ssh_opts[@]}" -p "$vm_port" runner@127.0.0.1 true 2> /dev/null && return 0
     sleep 2
   done
@@ -211,8 +210,7 @@ vm_ssh() { ssh "${ssh_opts[@]}" -p "$vm_port" runner@127.0.0.1 "$@"; }
 stop_vm() {
   [ -n "$vm_pid" ] || return 0
   vm_ssh 'sudo poweroff' 2> /dev/null || true
-  local i
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     kill -0 "$vm_pid" 2> /dev/null || { vm_pid=""; return 0; }
     sleep 2
   done
@@ -311,13 +309,14 @@ run_job() {
   status=${PIPESTATUS[0]}
   local secs=$(( $(date +%s) - start ))
   local verdict=PASS
-  [ $status -eq 0 ] || verdict=FAIL
+  [ "$status" -eq 0 ] || verdict=FAIL
   printf '%s  %-5s %4ds  %s\n' "$verdict" "$j" "$secs" "$log"
   grep -E '[0-9]+ examples?, [0-9]+ failures?' "$log" | sed 's/^/        /' | tail -20
-  [ $status -eq 0 ]
+  [ "$status" -eq 0 ]
 }
 
 # A run that is interrupted must not leave a machine behind
+# shellcheck disable=SC2329 # called by the trap below
 kill_machines() {
   local f
   for f in "$vmdir"/*.pid; do
