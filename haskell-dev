@@ -133,7 +133,7 @@ TEST_SUITE = "spec"
 SETTINGS_FILE = "haskell-dev.toml"
 
 # The problems of the documentation check that a package has already, at
-# the root of its repository, one a line as the check prints them. The check
+# the root of its repository, one per line as the check prints them. The check
 # then fails only on a problem that the file does not list. The file is
 # optional.
 KNOWN_DOCS_FILE = "known-doc-problems.txt"

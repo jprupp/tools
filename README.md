@@ -99,8 +99,8 @@ haskell-dev docs                    # build the documentation and check it
 `cabal build`, `cabal list-bin` and `cabal haddock` do the work, in the folders
 `dist-haskell-dev` (`-release` for `test --release`, `-docs` for `docs`), which
 git should ignore. The package needs its `.cabal` file in the repository. The
-tests and the documentation check are the same. Any other value of `builder`
-than `stack`, `nix` and `cabal` is an error.
+tests and the documentation check are the same. Any value of `builder` other
+than `stack`, `nix` or `cabal` is an error.
 
 **With Nix.** With `builder = "nix"`, or `--nix`, the Cabal commands run in the
 development shell of the package's flake (`nix develop --command cabal ...`),
@@ -139,7 +139,7 @@ Haddock does not report:
   between two slashes in italics. Write a slash as `\/` in a comment.
 
 **Known problems.** A package with old problems can list them in
-`known-doc-problems.txt`, at the root of its repository, one a line as the
+`known-doc-problems.txt`, at the root of its repository, one per line as the
 check prints them (lines that start with `#` are comments). The check then
 fails only on a problem the file does not list, and says which listed problems
 are gone, so that the file loses them as they are fixed. Two problems are the
@@ -210,7 +210,7 @@ has worked:
 7. uploads the package to Hackage, then its documentation;
 8. runs the repository's hooks of `release.d/after-upload`.
 
-**A release that stopped half way** is run again and goes on from where it
+**A release that stopped halfway** is run again and goes on from where it
 stopped. A tag `v<version>` already on this commit, here or on `origin`, is kept;
 a version that Hackage already has is not uploaded again, only its
 documentation; a hook that ended well for this commit is not run again. Hackage
@@ -441,7 +441,7 @@ jobs:
 ```
 
 It builds and tests the package once with Stack, against the C libraries that
-Ubuntu packages, with `--no-nix`. It is the only battery of this workflow: what
+Ubuntu packages, with `--no-nix`. It is the only test run of this workflow: what
 is heavier, or repeats it in another setting (a build with Nix, an install of
 containers), is run on one's own machine before a release. The job runs
 `check-stack-paths` first, then builds the dependencies, the package and its
@@ -457,7 +457,7 @@ every C library as missing.
 | --- | --- | --- |
 | `apt-packages` | none | Ubuntu packages that the build with the OS libraries needs, separated by spaces |
 | `bench` | `false` | Compile the benchmarks too, without running them |
-| `env` | none | Environment of the build and the tests, one `NAME=value` a line |
+| `env` | none | Environment of the build and the tests, one `NAME=value` per line |
 | `timeout-minutes` | `120` | Longest run of the job |
 | `line-length` | `0` | Fail on an added line of this many characters or more (`check-long-lines`); `0`: no check |
 | `docs-check` | `false` | Run the documentation check of `haskell-dev` after the tests |
