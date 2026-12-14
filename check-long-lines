@@ -13,7 +13,9 @@ line are left out too, since they cannot be split:
 
 * a line that holds a URL, which a tool reads only on one line;
 * a row of a Markdown table, a format with no way to continue a line, in a
-  Markdown file or in the Markdown of a YAML file (an OpenAPI description).
+  Markdown file or in the Markdown of a YAML file (an OpenAPI description);
+* a line inside a fenced block of JSON ("```json") in a Markdown file: JSON
+  has no way to continue a string, and a sample of an answer must stay valid.
 
 Every other line can be split, a long string or a hexadecimal constant too.
 Inside GitHub Actions each long line is an error annotation on its file.
@@ -40,7 +42,9 @@ def main():
     long_lines = [
         (path, number, text)
         for path, number, text in added_lines(base, patterns)
-        if too_long(path, text, limit) and not generated(path)
+        if too_long(path, text, limit)
+        and not generated(path)
+        and not in_json_block(path, number)
     ]
     for path, number, text in long_lines:
         report(path, number, "a line of %d characters, where %d at most are allowed" % (len(text), limit - 1))
@@ -99,6 +103,31 @@ def too_long(path, text, limit):
     # Markdown of an OpenAPI description
     markdown = path.endswith((".md", ".yaml", ".yml"))
     return not (markdown and text.lstrip().startswith("|"))
+
+
+_json_lines = {}
+
+
+def in_json_block(path, number):
+    """Whether line number of a Markdown file, as HEAD has it, is in a fenced block of JSON"""
+    if not path.endswith(".md"):
+        return False
+    if path not in _json_lines:
+        text = subprocess.run(
+            ["git", "show", "HEAD:" + path], check=True, capture_output=True, text=True, errors="replace"
+        ).stdout
+        inside, lines = False, set()
+        for i, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            if inside:
+                if stripped.startswith("```"):
+                    inside = False
+                else:
+                    lines.add(i)
+            elif stripped.startswith("```json"):
+                inside = True
+        _json_lines[path] = lines
+    return number in _json_lines[path]
 
 
 def report(path, number, message):
