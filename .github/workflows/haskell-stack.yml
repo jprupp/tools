@@ -65,11 +65,11 @@ jobs:
     timeout-minutes: 10
     steps:
       # The whole history, so that the commit to compare with is there
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: jprupp/tools
           path: .jprupp-tools
@@ -92,10 +92,10 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The scripts of jprupp/tools, out of the way of the package
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: jprupp/tools
           path: .jprupp-tools
@@ -136,7 +136,7 @@ jobs:
 
       - name: Cache Stack
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.stack
