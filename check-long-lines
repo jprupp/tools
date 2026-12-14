@@ -7,8 +7,9 @@ The lines that the commit checked out adds to BASE, a commit, in the files
 that fit the patterns (git pathspecs, by default *.hs *.yaml *.cabal *.md),
 must be shorter than LIMIT characters (120 by default). Only added lines
 count: a package with long lines from before can take the check, and lose
-those lines over time. Two kinds of line are left out, since they cannot be
-split:
+those lines over time. A file that hpack writes from package.yaml is left
+out, since its lines come from package.yaml, which is checked. Two kinds of
+line are left out too, since they cannot be split:
 
 * a line that holds a URL, which a tool reads only on one line;
 * a row of a Markdown table, a format with no way to continue a line, in a
@@ -37,7 +38,9 @@ def main():
     limit = int(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_LIMIT
     patterns = sys.argv[3:] or DEFAULT_PATTERNS
     long_lines = [
-        (path, number, text) for path, number, text in added_lines(base, patterns) if too_long(path, text, limit)
+        (path, number, text)
+        for path, number, text in added_lines(base, patterns)
+        if too_long(path, text, limit) and not generated(path)
     ]
     for path, number, text in long_lines:
         report(path, number, "a line of %d characters, where %d at most are allowed" % (len(text), limit - 1))
@@ -71,6 +74,21 @@ def added_lines(base, patterns):
         elif not header and line.startswith("+") and path:
             yield path, number, line[1:]
             number += 1
+
+
+# The comment that hpack puts at the top of a file that it writes
+HPACK = "This file has been generated from package.yaml by hpack"
+
+
+def generated(path, cache={}):
+    """Whether hpack wrote the file, as its first lines say"""
+    if path not in cache:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                cache[path] = any(HPACK in f.readline() for _ in range(5))
+        except OSError:
+            cache[path] = False
+    return cache[path]
 
 
 def too_long(path, text, limit):

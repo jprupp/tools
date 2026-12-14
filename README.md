@@ -314,7 +314,8 @@ default limit is 120 characters, applied to `*.hs`, `*.yaml`, `*.cabal` and
 `*.md`. Only added lines count, so a package with long lines from before can
 take the check. A line with a URL, or a row of a Markdown table (in a Markdown
 file, or in the Markdown of a YAML file such as an OpenAPI description), is left
-out: neither can be split. Inside GitHub Actions each long line is an error
+out: neither can be split. A file that hpack writes from `package.yaml`, such as
+the `.cabal` file of a package, is left out too: `package.yaml` is checked. Inside GitHub Actions each long line is an error
 annotation on its file.
 
 ### `check-stack-paths`
