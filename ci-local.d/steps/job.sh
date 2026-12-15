@@ -73,6 +73,8 @@ setup_stack() {
 build_and_test() {
   step "Build the dependencies"
   ci "$1" dependencies
+  step "Record the git pins"
+  "$tools/drop-git-deps" --record
   step "Build the package"
   ci "$1" package
   step "Build the documentation"
@@ -103,17 +105,14 @@ job_os() {
   # shellcheck source=/dev/null
   . /etc/os-release
   echo "OS release $ID-$VERSION_ID"
-  # The cache is warm when ~/.stack and .stack-work came from an earlier run;
-  # the step drops the packages from git only on a cold cache, which here is
-  # when the stack folder holds no snapshot yet.
-  if [ ! -d "$HOME/.stack/snapshots" ]; then
-    step "Drop packages from git"
-    "$tools/drop-git-deps" stack --no-nix
-  fi
+  # The cache is ~/.stack and .stack-work of an earlier run; the packages
+  # from git are dropped only when a pin changed since the last build
+  step "Drop packages from git"
+  "$tools/drop-git-deps" --if-changed stack --no-nix
   build_and_test --no-nix
   if [ "$DOCS" = true ]; then
     step "Check the documentation"
-    python3 "$tools/haskell-dev" docs --stack
+    python3 "$tools/haskell-dev" docs --stack --no-build --stack-option=--no-nix
   fi
 }
 
