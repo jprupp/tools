@@ -159,6 +159,46 @@ class SettingsOfAPackage(unittest.TestCase):
             dev.settings_of({"slow-specs": 3})
 
 
+class TheWerrorSetting(unittest.TestCase):
+    def test_off_without_a_setting(self):
+        self.assertIs(dev.settings_of({}).werror, False)
+
+    def test_the_setting(self):
+        self.assertIs(dev.settings_of({"werror": True}).werror, True)
+        self.assertIs(dev.settings_of({"werror": False}).werror, False)
+
+    def test_a_value_that_is_no_boolean(self):
+        for wrong in ("true", "yes", 1, 0, ["true"]):
+            with self.assertRaisesRegex(ValueError, "werror must be true or false"):
+                dev.settings_of({"werror": wrong})
+
+    def test_the_cabal_flags_have_it_on_every_call_of_a_run(self):
+        for release in (False, True):
+            for how in (dev.PLAIN_CABAL, dev.NIX_CABAL):
+                self.assertIn("--ghc-options=-Werror", dev.cabal_flags(release, how, True))
+                self.assertNotIn("--ghc-options=-Werror", dev.cabal_flags(release, how))
+                self.assertNotIn("--ghc-options=-Werror", dev.cabal_flags(release, how, False))
+
+    def test_the_stack_builds_have_it_only_when_on(self):
+        for call in (dev.build, dev.build_release):
+            for expected in (False, True):
+                self.check_stack_call(call, expected)
+
+    def check_stack_call(self, call, expected):
+        with mock.patch("subprocess.call", return_value=0) as called:
+            call(("--no-nix",), expected)
+        command = called.call_args[0][0]
+        self.assertEqual("--ghc-options=-Werror" in command, expected)
+        self.assertEqual(command[:2], ["stack", "--no-nix"])
+
+    def test_the_other_flags_of_a_stack_build_stay(self):
+        with mock.patch("subprocess.call", return_value=0) as called:
+            dev.build((), True)
+        self.assertEqual(called.call_args[0][0][:2], ["stack", "build"])
+        self.assertIn("--fast", called.call_args[0][0])
+        self.assertEqual(called.call_args[0][0][-2:], ["--test", "--no-run-tests"])
+
+
 class TheBuilder(unittest.TestCase):
     def test_stack_without_a_setting(self):
         self.assertEqual(dev.settings_of({}).builder, "stack")

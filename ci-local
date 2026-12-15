@@ -11,6 +11,7 @@
 #   --base REV        commit to compare for the line check (default: REV^)
 #   --apt "PKGS"      apt packages of the os job (the workflow's apt-packages)
 #   --bench           compile the benchmarks too (the workflow's bench: true)
+#   --werror          build with -Werror (werror: true), in a cache of its own
 #   --docs            run the documentation check (docs-check: true)
 #   --line-length N   limit of the line check (default 0: no line check)
 #   --env "A=1"       a NAME=value for the build, repeatable (the env input)
@@ -53,6 +54,7 @@ commit=""
 base=""
 apt=""
 bench=false
+werror=false
 docs=false
 limit=0
 job=all
@@ -74,6 +76,7 @@ while [ $# -gt 0 ]; do
     --base) base=$2; shift 2 ;;
     --apt) apt=$2; shift 2 ;;
     --bench) bench=true; shift ;;
+    --werror) werror=true; shift ;;
     --docs) docs=true; shift ;;
     --line-length) limit=$2; shift 2 ;;
     --env) extra_env+="$2"$'\n'; shift 2 ;;
@@ -247,8 +250,8 @@ run_in_vm() {
   rsync -a -e "ssh ${ssh_opts[*]} -p $vm_port" "$files/steps/job.sh" runner@127.0.0.1:steps/
   # the settings of job.sh, quoted for the remote shell
   {
-    printf 'export PACKAGES=%q BENCH=%q DOCS=%q LIMIT=%q BASE=%q EXTRA_ENV=%q SCRIPTS=%q' \
-      "$apt" "$bench" "$docs" "$limit" "$lines_base" "$extra_env" "$scripts"
+    printf 'export PACKAGES=%q BENCH=%q WERROR=%q DOCS=%q LIMIT=%q BASE=%q EXTRA_ENV=%q SCRIPTS=%q' \
+      "$apt" "$bench" "$werror" "$docs" "$limit" "$lines_base" "$extra_env" "$scripts"
     printf ' GITHUB_ACTIONS=true CI=true\n'
   } | vm_ssh 'cat > ~/steps/env.sh'
   vm_ssh 'cd ~/src && . ~/steps/env.sh && ~/steps/job.sh '"$j"
@@ -282,6 +285,7 @@ run_job() {
     rev=$(git -C "$dir/src" rev-parse HEAD)
     echo "commit $rev"
     local cache=$home/cache/$name/$j
+    [ "$werror" = true ] && cache=$cache-werror
     mkdir -p "$cache/stack" "$cache/containers"
     local lines_base=${base:-$(git -C "$dir/src" rev-parse "$rev^")}
     if [ "$vm" = true ]; then
@@ -300,7 +304,7 @@ run_job() {
       -v "$files/steps:/steps:ro" \
       -v "$cache/stack:/home/runner/.stack" \
       -v "$cache/containers:/home/runner/.local/share/containers" \
-      -e PACKAGES="$apt" -e BENCH="$bench" -e DOCS="$docs" -e LIMIT="$limit" \
+      -e PACKAGES="$apt" -e BENCH="$bench" -e WERROR="$werror" -e DOCS="$docs" -e LIMIT="$limit" \
       -e BASE="$lines_base" -e EXTRA_ENV="$extra_env" -e SCRIPTS="$scripts" \
       -e GITHUB_ACTIONS=true -e CI=true \
       ci-local-runner /steps/job.sh "$j"

@@ -82,6 +82,11 @@ docs    builds the documentation in a work folder of its own,
 
 Never time the code with this build: a benchmark needs optimisation.
 
+With `werror = true` in haskell-dev.toml, `build` and `test` (`--release` too)
+pass `--ghc-options=-Werror` to every call of the builder, so a warning in the
+package fails the build; `docs` is unchanged. A folder built without it is not
+compiled again when nothing changed: delete it once after switching on.
+
 What sets a package apart is in haskell-dev.toml, at the root of its
 repository. The file is optional, and so is each of its settings: see
 `SETTINGS`.
@@ -113,6 +118,10 @@ MOST_JOBS = 8
 # The flags of a development build. They must be the same on every build,
 # or stack compiles everything again.
 FAST_BUILD = ["--fast", "--ghc-options=-j%d" % min(MOST_JOBS, os.cpu_count() or 1)]
+
+# The option of a package that sets werror: warnings are errors, in the components of the package only. Every
+# build of a run gets it, as it gets FAST_BUILD, or the build tool configures the package again.
+WERROR_BUILD = ["--ghc-options=-Werror"]
 
 # The work folder of the documentation, apart from the one of the builds
 DOCS_WORK_DIR = ".stack-work-docs"
@@ -165,6 +174,14 @@ NUMBER_SETTINGS = {
     # machine, so that one file serves a workstation and a small server.
     "test-jobs": "test_jobs",
 }
+# The settings that are yes or no, a TOML boolean (true or false). One left out is false.
+BOOL_SETTINGS = {
+    # Warnings are errors in the development build, and in the build that
+    # `test --release` makes. It is a switch of the build, not of the
+    # package: `-Werror` stays out of package.yaml, since a newer GHC
+    # warns about more and the published package must still build with it.
+    "werror": "werror",
+}
 # The settings that are one of a few words, the first of them the default
 CHOICE_SETTINGS = {
     # What builds the package: Stack, Cabal in the Nix development shell of
@@ -175,6 +192,7 @@ Settings = collections.namedtuple(
     "Settings",
     sorted(SETTINGS.values())
     + sorted(NUMBER_SETTINGS.values())
+    + sorted(BOOL_SETTINGS.values())
     + sorted(field for field, _ in CHOICE_SETTINGS.values()),
 )
 
@@ -212,12 +230,15 @@ def main():
     if builder == "cabal":
         sys.exit(main_cabal(args, settings))
     if args.command == "build":
-        sys.exit(build())
+        sys.exit(build(werror=settings.werror))
     if args.command == "docs":
         sys.exit(docs(settings))
     work_dir = RELEASE_WORK_DIR if args.release else WORK_DIR
     if not args.no_build:
-        built = build_release(args.stack_option) if args.release else build(args.stack_option)
+        if args.release:
+            built = build_release(args.stack_option, settings.werror)
+        else:
+            built = build(args.stack_option, settings.werror)
         if built != 0:
             sys.exit(built)
     spec = test_binary(work_dir, args.stack_option)
@@ -348,7 +369,7 @@ def read_settings():
 
 def settings_of(given):
     """The settings out of the content of the file. A name this script does not know is a mistake."""
-    names = list(SETTINGS) + list(NUMBER_SETTINGS) + list(CHOICE_SETTINGS)
+    names = list(SETTINGS) + list(NUMBER_SETTINGS) + list(BOOL_SETTINGS) + list(CHOICE_SETTINGS)
     unknown = sorted(set(given) - set(names))
     if unknown:
         raise ValueError("no setting is named %s: there are %s" % (", ".join(unknown), ", ".join(names)))
@@ -361,12 +382,17 @@ def settings_of(given):
             # a boolean is an int in Python, and no count
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError("%s must be a whole number of one or more, as 16" % name)
+        elif name in BOOL_SETTINGS:
+            # a text or a number is no boolean: "true" is a mistake, not a yes
+            if not isinstance(value, bool):
+                raise ValueError("%s must be true or false, with no quotes" % name)
         elif not isinstance(value, list) or not all(isinstance(pattern, str) for pattern in value):
             raise ValueError('%s must be a list of texts, as ["Haskoin.Block", "*.Regtest.*"]' % name)
     lists = {field: tuple(given.get(name, ())) for name, field in SETTINGS.items()}
     numbers = {field: given.get(name) for name, field in NUMBER_SETTINGS.items()}
+    bools = {field: given.get(name, False) for name, field in BOOL_SETTINGS.items()}
     choices = {field: given.get(name, words[0]) for name, (field, words) in CHOICE_SETTINGS.items()}
-    return Settings(**lists, **numbers, **choices)
+    return Settings(**lists, **numbers, **bools, **choices)
 
 
 def jobs_of(asked, setting, processors):
@@ -385,16 +411,18 @@ def matches_any(module, patterns):
 # build
 
 
-def build(options=()):
+def build(options=(), werror=False):
     """Build the package and its tests with the development flags, and give the exit code of stack.
-    `options` go to stack before the command, as --nix."""
-    return subprocess.call(["stack"] + list(options) + ["build"] + FAST_BUILD + ["--test", "--no-run-tests"])
+    `options` go to stack before the command, as --nix. With `werror`, warnings are errors."""
+    flags = FAST_BUILD + (WERROR_BUILD if werror else [])
+    return subprocess.call(["stack"] + list(options) + ["build"] + flags + ["--test", "--no-run-tests"])
 
 
-def build_release(options=()):
-    """Build the package and its tests as `stack test` does, in a work folder apart, and give the exit code of stack"""
+def build_release(options=(), werror=False):
+    """Build the package and its tests as `stack test` does, in a work folder apart, and give the exit code of stack.
+    With `werror`, warnings are errors."""
     command = ["stack"] + list(options) + ["--work-dir", RELEASE_WORK_DIR, "build", "--test", "--no-run-tests"]
-    return subprocess.call(command)
+    return subprocess.call(command + (WERROR_BUILD if werror else []))
 
 
 # docs
@@ -1060,13 +1088,14 @@ NIX_CABAL = CabalRun(
 )
 
 
-def cabal_flags(release, how=PLAIN_CABAL):
-    """The flags of every call of cabal for the development build, or for the one with optimisation"""
+def cabal_flags(release, how=PLAIN_CABAL, werror=False):
+    """The flags of every call of cabal for the development build, or for the one with optimisation. With
+    `werror`, warnings are errors: the flag is on every call, `list-bin` too, so that all see one configuration."""
     folder = how.release_folder if release else how.folder
     flags = ["--builddir", folder, "--enable-tests"]
     if not release:
         flags += ["--disable-optimization", "--ghc-options=-j%d" % min(MOST_JOBS, os.cpu_count() or 1)]
-    return flags
+    return flags + (WERROR_BUILD if werror else [])
 
 
 def main_cabal(args, settings, how=PLAIN_CABAL):
@@ -1076,7 +1105,7 @@ def main_cabal(args, settings, how=PLAIN_CABAL):
     if args.command == "docs":
         return docs_cabal(settings, how)
     release = args.command == "test" and args.release
-    flags = cabal_flags(release, how)
+    flags = cabal_flags(release, how, settings.werror)
     cabal = list(how.run) + ["cabal"]
     if not (args.command == "test" and args.no_build):
         code = subprocess.call(cabal + ["build", "all"] + flags)

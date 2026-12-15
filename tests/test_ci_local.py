@@ -41,3 +41,42 @@ class ScriptJob(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+STACK_CI = os.path.join(HERE, "..", "stack-ci")
+
+
+def run_stack_ci(step, werror, cwd, log):
+    """Run a step of stack-ci with a stack that only records its arguments, one call to a line"""
+    fake = os.path.join(cwd, "stack")
+    with open(fake, "w") as f:
+        f.write('#!/bin/sh\necho "$@" >> "%s"\n[ "$1 $2" = "--no-nix path" ] && echo "$PWD/none"\nexit 0\n' % log)
+    os.chmod(fake, 0o755)
+    env = dict(os.environ, PATH=cwd + os.pathsep + os.environ["PATH"], BENCH="true")
+    env.pop("WERROR", None)
+    if werror is not None:
+        env["WERROR"] = werror
+    return subprocess.run(["bash", STACK_CI, "--no-nix", step], cwd=cwd, env=env, capture_output=True, text=True)
+
+
+class WerrorInStackCi(unittest.TestCase):
+    def calls(self, step, werror):
+        with tempfile.TemporaryDirectory() as checkout:
+            log = os.path.join(checkout, "calls")
+            done = run_stack_ci(step, werror, checkout, log)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            with open(log) as f:
+                return [line for line in f.read().splitlines() if " build " in line]
+
+    def test_every_build_step_has_the_option_when_on(self):
+        for step in ("dependencies", "package", "haddock", "tests"):
+            builds = self.calls(step, "true")
+            self.assertTrue(builds, step)
+            for line in builds:
+                self.assertIn("--ghc-options=-Werror", line.split(), step)
+
+    def test_no_build_step_has_it_when_off_or_unset(self):
+        for step in ("dependencies", "package", "haddock", "tests"):
+            for werror in (None, "false", ""):
+                for line in self.calls(step, werror):
+                    self.assertNotIn("Werror", line)
