@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# One hash of what the dependency cache of the shared workflow holds, so that
+# the workflow saves the cache only when a build changed it.
+#
+#   stack-deps-fingerprint [STACK-ROOT]
+#
+# STACK-ROOT is ~/.stack by default. The hash is of: the package entries of
+# every snapshot database (their paths and contents), the names of the
+# compilers that Stack installed, and the record of the git pins of
+# drop-git-deps. The hash of an empty Stack root is that of nothing, and it is
+# not the hash of a root with anything in it, so a first run saves.
+set -euo pipefail
+
+root=${1:-$HOME/.stack}
+
+{
+  if [ -d "$root" ]; then
+    cd "$root"
+    if [ -d snapshots ]; then
+      # the package entries: one .conf file for each package in a database
+      find snapshots -path '*/pkgdb/*.conf' -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    fi
+    if [ -d programs ]; then
+      find programs -mindepth 2 -maxdepth 2 -printf 'compiler %p\n' | LC_ALL=C sort
+    fi
+    if [ -f jprupp-git-pins ]; then
+      sed 's/^/pin /' jprupp-git-pins
+    fi
+  fi
+} | sha256sum | cut -d' ' -f1
