@@ -25,6 +25,8 @@ What each script needs on the machine:
 | `haskell-format` | bash | `ormolu` |
 | `check-long-lines` | Python | `git` |
 | `check-stack-paths`, `drop-git-deps`, `stack-ci` | bash | `stack` |
+| `stack-deps-fingerprint` | bash | `find`, `sha256sum` |
+| `prune-caches` | Python 3, standard library only | `gh`, logged in |
 | `ci-local` | bash, Python | `podman` (or `qemu` and `genisoimage` with `--vm`), `rsync`, `flock` |
 
 ## The packages they expect
@@ -94,6 +96,12 @@ haskell-dev docs                    # build the documentation and check it
   `.stack-work-docs`, so that the build of `haskell-dev build` stays valid, and
   checks it, failing when the check finds something. Add the folder to
   `.gitignore`.
+  - `--no-build` builds nothing: it checks the documentation of the build in
+    the usual work folder, `.stack-work`, reading what Haddock printed from
+    `.stack-work/haddock-output.txt` (which `stack-ci haddock` writes) and the
+    pages from that folder. It stops with an error that names the file when it
+    is missing. CI runs it after its one documentation build. Only with the
+    builder Stack: Nix and Cabal refuse it. `--stack-option` is as for `test`.
 
 **With Cabal.** With `builder = "cabal"` in `haskell-dev.toml`, or `--cabal`,
 `cabal build`, `cabal list-bin` and `cabal haddock` do the work, in the folders
@@ -348,8 +356,56 @@ databases, so that the next build compiles them again:
 version, flags and dependencies, not by its commit, so the build of a new pin
 has the name of the old one, and a package built against the old one is taken as
 built: its library then asks for code that is gone, and the link fails on an
-undefined symbol. The shared workflow runs it when it restores a cache of
-another `stack.yaml.lock`; run it by hand when a build fails so after a new pin.
+undefined symbol. Run it by hand when a build fails so after a new pin.
+
+`drop-git-deps --if-changed stack --no-nix` drops them only when a pin changed.
+`~/.stack/jprupp-git-pins` records the name and commit of each git pin, from
+`stack.yaml` and `stack.yaml.lock` together; with the same pins as the record
+nothing is dropped, with other pins or no record every package from git is
+(all or nothing: they depend on each other). `drop-git-deps --record` writes
+the record, after a build of the dependencies has passed, so that a run that
+fails first does not hide a pin change from the next one. The shared workflow
+runs both on every run.
+
+### `stack-deps-fingerprint`
+
+Prints one hash of what the dependency cache holds: the package entries of the
+snapshot databases of `~/.stack` (`stack-deps-fingerprint [STACK-ROOT]`), the
+compilers that Stack installed, and the record of `drop-git-deps`. The shared
+workflow takes it before and after the build of the dependencies, and saves the
+dependency cache only when the two differ.
+
+### `prune-caches`
+
+Deletes the old caches of the shared workflow, from your own computer: a
+reusable workflow cannot raise the permissions of its caller, and deleting a
+cache needs `actions: write`, which would stop the CI of every package that sets
+`permissions: contents: read`. It uses your `gh` login.
+
+```sh
+prune-caches --dry-run    # the plan, nothing deleted
+prune-caches              # the same, deleting
+```
+
+The repositories are the line `REPOS=jprupp/haskoin-store jprupp/haskoin-core ...`
+of `~/.config/prune-caches.conf` (`--repo OWNER/NAME` instead of it). Add a
+repository when its CI first calls the shared workflow. For each one it deletes,
+by cache id, all but the newest of each ref and each name prefix
+(`stack-deps-OS-SNAPSHOT-`, `stack-work-plain-OS-SNAPSHOT-`,
+`stack-work-werror-OS-SNAPSHOT-`); every cache of a pull request that is closed
+or merged; and the one-archive caches of the earlier workflow (`stack-os-...`,
+`stack-werror-os-...`) once a `stack-deps-` cache exists on the default branch.
+Any other key is left alone.
+
+To run it every week, install the user timer from `systemd/` (change the path in
+`ExecStart` if the repository is not in `~/Source/tools`):
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp systemd/prune-caches.service systemd/prune-caches.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now prune-caches.timer
+```
 
 ### `stack-ci`
 
@@ -368,7 +424,13 @@ Together the three builds are the build of
 `stack build --test --haddock --no-haddock-deps`, cut so that each shows its
 time. The `haddock` step runs Haddock every time (`--force-dirty`), because
 after a build without `--haddock` Stack can take the documentation of an earlier
-build as current and skip it. `tests` is `haskell-dev test --no-build`: the
+build as current and skip it. It also writes what Stack and Haddock print to
+`.stack-work/haddock-output.txt` (still showing it), after deleting that file and
+the pages of the package, which Haddock never removes: the documentation check
+reads them (`haskell-dev docs --no-build`), so a job builds the documentation
+once. `prune-work` is the step before the work folder is saved: it deletes the
+install folders of other builds from `.stack-work/install` and prints the sizes
+of what stays. `tests` is `haskell-dev test --no-build`: the
 built suite in several processes (8, or the package's `test-jobs`, never more
 than the processors), with the failures printed at the end. A package whose
 suite is not an hspec suite named `spec` runs it in one process instead, as
@@ -462,28 +524,51 @@ is heavier, or repeats it in another setting (a build with Nix, an install of
 containers), is run on one's own machine before a release. The job runs
 `check-stack-paths` first, then builds the dependencies, the package and its
 documentation in steps of their own (so broken markup fails CI), then runs the
-test suite in several processes (`stack-ci`, as `haskell-dev test` does). A cache
-restored from another `stack.yaml.lock` loses its packages from git first
-(`drop-git-deps`). The cache of the build is kept per release of Ubuntu: the GHC
+test suite in several processes (`stack-ci`, as `haskell-dev test` does).
+
+**Two caches**, each named by the release of Ubuntu and the snapshot of
+`stack.yaml` (a new snapshot starts both from nothing):
+
+- The dependencies, `~/.stack` (GHC, the index of Hackage, the built
+  dependencies, packages from git too): `stack-deps-OS-SNAPSHOT-RUN-ATTEMPT`.
+  The newest is restored, and a new one is saved right after the build of the
+  dependencies, only when that build changed what the cache holds
+  (`stack-deps-fingerprint`), by a pull request too. A later failure of the job
+  does not lose it. The size of each folder is printed before the save.
+- The build of the package, `.stack-work` (with the Haddock output and the
+  times of the last test run): `stack-work-plain-OS-SNAPSHOT-COMMIT`, or
+  `stack-work-werror-...` with `werror`. The one of the commit, or else the
+  newest, is restored; one is saved at the end of every run that is not a pull
+  request, when the package was built, even if a later step failed, unless the
+  cache of this very commit was restored. The install folders of other builds are
+  deleted first (`stack-ci prune-work`).
+
+The packages from git are dropped only when a pin changed
+(`drop-git-deps --if-changed`): a cache restored from another pin can hold them
+built at another commit, under the names of the new ones. The old caches are not
+deleted by the workflow, which has no permission for that: run
+[`prune-caches`](#prune-caches). The caches are per release of Ubuntu: the GHC
 that Stack installs is set up for the linker it finds, and one set up on 24.04
 asks for `ld.gold`, which 26.04 does not install, so that Cabal then reports
-every C library as missing.
+every C library as missing. The first run of a repository after this change
+starts with no cache.
 
 | Input | Default | What it is |
 | --- | --- | --- |
 | `apt-packages` | none | Ubuntu packages that the build with the OS libraries needs, separated by spaces |
 | `bench` | `false` | Compile the benchmarks too, without running them |
-| `werror` | `false` | Build with `-Werror`, so that a warning in the package fails the build; the cache is named `stack-werror-os-...` |
+| `werror` | `false` | Build with `-Werror`, so that a warning in the package fails the build; its build cache is named `stack-work-werror-...` |
 | `env` | none | Environment of the build and the tests, one `NAME=value` per line |
 | `timeout-minutes` | `120` | Longest run of the job |
 | `line-length` | `0` | Fail on an added line of this many characters or more (`check-long-lines`); `0`: no check |
 | `docs-check` | `false` | Run the documentation check of `haskell-dev` after the tests |
+| `tools-ref` | `master` | Branch or commit of jprupp/tools whose scripts the jobs use. To try a branch of this repository, name it twice: in `uses: ...@BRANCH` and here |
 
 `werror` is for a package that builds without warnings: it passes
 `--ghc-options=-Werror` to the builds of `stack-ci`, to the package's own
-components only. With it the Stack cache has its own name, so that its first run
-is a clean build and the cache never holds objects compiled without the option;
-without it the name is unchanged. Set `werror = true` in `haskell-dev.toml` too,
+components only. With it the build cache of the package has its own name, so that
+its first run is a clean build and the cache never holds objects compiled
+without the option; the dependency cache is the same with or without it. Set `werror = true` in `haskell-dev.toml` too,
 so that the development build agrees. `-Werror` is not put in the package, so
 the package published on Hackage is unchanged.
 
@@ -491,8 +576,8 @@ The two checks are for a package that keeps those rules. `line-length` runs as a
 job of its own, `No long line added`, which compares a pull request with its
 base and a push with the commit before it; a push that makes a branch has
 nothing to compare with and passes. `docs-check` fails on a problem that
-`known-doc-problems.txt` does not list. It builds the library once more, in the
-work folder of the documentation, which takes some minutes.
+`known-doc-problems.txt` does not list. It builds nothing: it reads the one
+documentation build of the job, that of the step before the tests.
 
 The checks appear on GitHub as the name of the caller's job (`stack`), then the
 name of the job: `stack / Stack with OS libraries` and, with `line-length`,

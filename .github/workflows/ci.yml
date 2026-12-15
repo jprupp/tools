@@ -21,15 +21,16 @@ jobs:
       - name: shellcheck
         run: >
           shellcheck haskell-release haskell-format check-stack-paths stack-ci
-          drop-git-deps ci-local ci-local.d/steps/job.sh
+          drop-git-deps stack-deps-fingerprint ci-local ci-local.d/steps/job.sh
 
       # The Python scripts: a package runs them in its CI only when it asks
       # for the checks, so at least make sure that they parse
       - name: Python syntax
-        run: python3 -m py_compile haskell-dev check-long-lines
+        run: python3 -m py_compile haskell-dev check-long-lines prune-caches
 
       # The tests of the scripts: the documentation check of haskell-dev on
-      # made-up output of Haddock, its settings, haskell-release and ci-local
+      # made-up output of Haddock, its settings, haskell-release, ci-local,
+      # drop-git-deps, stack-deps-fingerprint and prune-caches
       - name: Tests of the scripts
         run: python3 -m unittest discover -s tests -v
 
