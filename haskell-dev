@@ -79,6 +79,10 @@ docs    builds the documentation in a work folder of its own,
         something: see `check_docs`. A package with problems from before
         lists them in known-doc-problems.txt, and the check then fails only
         on a new one: see `report_against_known`.
+        With --no-build it builds nothing: it reads what Haddock printed in
+        .stack-work/haddock-output.txt and the pages in the usual work
+        folder, as CI has them after `stack-ci haddock`, its one build of
+        the documentation; --stack-option is as for `test`. Stack only.
 
 Never time the code with this build: a benchmark needs optimisation.
 
@@ -125,6 +129,9 @@ WERROR_BUILD = ["--ghc-options=-Werror"]
 
 # The work folder of the documentation, apart from the one of the builds
 DOCS_WORK_DIR = ".stack-work-docs"
+
+# What Haddock printed in the build of the work folder, which `docs --no-build` reads. stack-ci writes it.
+HADDOCK_OUTPUT = os.path.join(".stack-work", "haddock-output.txt")
 
 # The work folder of the development build, which is the one of stack, and
 # that of the build that is released, for `test --release`
@@ -232,7 +239,7 @@ def main():
     if args.command == "build":
         sys.exit(build(werror=settings.werror))
     if args.command == "docs":
-        sys.exit(docs(settings))
+        sys.exit(docs_built(args.stack_option, settings) if args.no_build else docs(settings))
     work_dir = RELEASE_WORK_DIR if args.release else WORK_DIR
     if not args.no_build:
         if args.release:
@@ -339,8 +346,22 @@ def arguments():
         metavar="OPTION",
         help="an option of stack for every call of it, before the command, such as --stack-option=--nix",
     )
-    commands.add_parser(
+    docs_command = commands.add_parser(
         "docs", parents=[common], help="build the Haddock documentation in its own work folder, and check it"
+    )
+    docs_command.add_argument(
+        "--no-build",
+        action="store_true",
+        help="build nothing: check the documentation that the build of the work folder %s made, "
+        "with what it printed in %s, as CI does after stack-ci haddock" % (WORK_DIR, HADDOCK_OUTPUT),
+    )
+    docs_command.add_argument(
+        "--stack-option",
+        action="append",
+        default=[],
+        metavar="OPTION",
+        help="with --no-build, an option of stack for every call of it, before the command, such as "
+        "--stack-option=--no-nix",
     )
     return parser.parse_args()
 
@@ -451,6 +472,28 @@ def docs(settings):
         return code
     dist = subprocess.check_output(["stack", "--work-dir", DOCS_WORK_DIR, "path", "--dist-dir"], text=True).strip()
     return check_docs(printed, settings.generated_modules, dist, dependency_modules)
+
+
+def docs_built(options, settings):
+    """Check the documentation that the build of the usual work folder made, without building, and give the exit code.
+
+    What Haddock printed is in HADDOCK_OUTPUT, where stack-ci puts it, and
+    the pages are in the work folder, as is every dependency that is no
+    package of the snapshot. `options` go to stack before the command, as --no-nix.
+    """
+    try:
+        with open(HADDOCK_OUTPUT, errors="replace") as output:
+            printed = output.read().splitlines()
+    except FileNotFoundError:
+        sys.exit(
+            "haskell-dev: no %s: build the documentation first, with stack-ci haddock (or leave out --no-build)"
+            % HADDOCK_OUTPUT
+        )
+    command = ["stack"] + list(options) + ["--work-dir", WORK_DIR, "path", "--dist-dir"]
+    dist = subprocess.check_output(command, text=True).strip()
+    return check_docs(
+        printed, settings.generated_modules, dist, lambda own: dependency_modules(own, WORK_DIR, options)
+    )
 
 
 def check_docs(printed, generated, dist, dependencies):
@@ -681,16 +724,17 @@ def imported_modules(sources):
     return modules
 
 
-def dependency_modules(own):
+def dependency_modules(own, work_dir=DOCS_WORK_DIR, options=()):
     """The modules that the dependencies of the package expose, apart from the modules of `own`.
 
     Stack lists the dependencies, and ghc-pkg the modules of each package
-    of its databases: those of the work folder of the documentation, where
-    a dependency that is no package of the snapshot, as one from git, is
-    built. ghc-pkg prints the modules separated by spaces or commas, over
+    of its databases: those of the work folder of the documentation, or of
+    the one that is given, where a dependency that is no package of the
+    snapshot, as one from git, is built. `options` go to stack before the
+    command. ghc-pkg prints the modules separated by spaces or commas, over
     several lines.
     """
-    stack = ["stack", "--work-dir", DOCS_WORK_DIR]
+    stack = ["stack"] + list(options) + ["--work-dir", work_dir]
     listed = subprocess.check_output(stack + ["ls", "dependencies"], text=True)
     dependencies = {line.split()[0] for line in listed.splitlines() if line.strip()}
     fields = subprocess.check_output(
@@ -1007,10 +1051,18 @@ def report(runs, listed, seconds, jobs, seed):
 # The Nix builder: the Cabal builder in the development shell of the flake
 
 
+def refuse_stack_only_options(args, builder):
+    """Stop when a command asks for what only the builder stack does: --stack-option of `test` and `docs`, and
+    --no-build of `docs`. `builder` names the builder of this run, for the message."""
+    if args.command in ("test", "docs") and args.stack_option:
+        sys.exit("haskell-dev: --stack-option is for the builder stack, and this run builds with %s" % builder)
+    if args.command == "docs" and args.no_build:
+        sys.exit("haskell-dev: docs --no-build is for the builder stack, and this run builds with %s" % builder)
+
+
 def main_nix(args, settings):
     """Run a command with the Nix builder, and give its exit code"""
-    if args.command == "test" and args.stack_option:
-        sys.exit("haskell-dev: --stack-option is for the builder stack, and this run builds with Nix")
+    refuse_stack_only_options(args, "Nix")
     unknown = files_git_lacks()
     if unknown:
         sys.exit(
@@ -1100,8 +1152,7 @@ def cabal_flags(release, how=PLAIN_CABAL, werror=False):
 
 def main_cabal(args, settings, how=PLAIN_CABAL):
     """Run a command with the Cabal builder, and give its exit code"""
-    if args.command == "test" and args.stack_option:
-        sys.exit("haskell-dev: --stack-option is for the builder stack, and this run builds with Cabal")
+    refuse_stack_only_options(args, "Cabal")
     if args.command == "docs":
         return docs_cabal(settings, how)
     release = args.command == "test" and args.release

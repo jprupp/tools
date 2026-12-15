@@ -17,6 +17,14 @@
 #                 can take a package built without it after a build with it
 #                 as documented. It compiles nothing again: Stack configures
 #                 the package again, and GHC finds every module up to date.
+#                 What Stack and Haddock print is also written to
+#                 .stack-work/haddock-output.txt, for `haskell-dev docs
+#                 --no-build`, the one documentation build of a job. The
+#                 pages of an earlier build and that file are deleted first,
+#                 as Haddock never removes the page of a module that is gone.
+#   prune-work    before the work folder is saved to a cache: delete the
+#                 install folders of other builds from .stack-work/install,
+#                 and print the sizes of what stays
 #   tests         run the built test suite in several processes, as
 #                 `haskell-dev test --no-build` does; a package
 #                 whose suite is not an hspec suite named spec runs it in one
@@ -28,7 +36,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 
-usage() { echo "usage: stack-ci --nix|--no-nix apt|dependencies|package|haddock|tests" >&2; exit 2; }
+usage() { echo "usage: stack-ci --nix|--no-nix apt|dependencies|package|haddock|prune-work|tests" >&2; exit 2; }
 
 [ $# -eq 2 ] || usage
 nix=$1
@@ -59,8 +67,25 @@ case $2 in
     stack "$nix" build "${install[@]}" "${components[@]}" "${werror[@]}" --no-run-tests
     ;;
   haddock)
+    # The work folder may come from an older commit: its pages and its output are not those of this build.
+    # pipefail: a failure of Stack still fails the step, through tee.
+    dist=$(stack "$nix" path --dist-dir)
+    rm -rf "${dist:?}/doc/html" .stack-work/haddock-output.txt
+    mkdir -p .stack-work
     stack "$nix" build "${install[@]}" "${components[@]}" "${werror[@]}" --no-run-tests --haddock \
-      --no-haddock-deps --force-dirty
+      --no-haddock-deps --force-dirty 2>&1 | tee .stack-work/haddock-output.txt
+    ;;
+  prune-work)
+    # .stack-work/install/PLATFORM/HASH/GHC: a new pin gives the package a new HASH, and the old ones would stay
+    keep=$(stack "$nix" path --local-install-root)
+    keep=$(dirname "$keep")
+    for old in .stack-work/install/*/*; do
+      [ -d "$old" ] || continue
+      [ "$(readlink -f "$old")" = "$(readlink -f "$keep")" ] && continue
+      echo "stack-ci: deleting $old"
+      rm -rf "$old"
+    done
+    du -sh .stack-work/dist .stack-work/install 2> /dev/null || true
     ;;
   tests)
     # haskell-dev splits only an hspec suite named spec; a package with another
