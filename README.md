@@ -171,6 +171,9 @@ test-jobs = 16
 
 # The builder of the package, in place of Stack
 builder = "nix"
+
+# Warnings are errors in the build
+werror = true
 ```
 
 - **`slow-specs`**: each group of these spec modules is a share of its own, so
@@ -189,6 +192,16 @@ builder = "nix"
   whole run with a few `--jobs` values and write down the best. It is never more
   than the processors, so that the same file serves a workstation and a small
   server; `--jobs` is taken as given.
+- **`werror`**: `true` or `false` (default `false`; a text such as `"true"` is
+  refused). When on, `build` and `test` (`--release` too) add
+  `--ghc-options=-Werror` to every build call of the run, with each builder, so
+  that a warning in the package fails the build. It reaches the package's own
+  components only, never its dependencies, and `docs` is unchanged. Which
+  warnings exist stays in `package.yaml`. Keep `-Werror` out of `package.yaml`
+  itself: a newer GHC adds warnings, and the published package would stop
+  building for its users. A build folder made without the option is not
+  compiled again while no source changes (`.stack-work`, `dist-haskell-dev*`):
+  delete it once after switching on, or the first build may pass on old objects.
 
 ### `haskell-release`
 
@@ -348,7 +361,9 @@ stack-ci --no-nix dependencies   # then: package, haddock, tests (and apt, the s
 ```
 
 The first argument is `--nix` or `--no-nix`, for Stack. `BENCH=true` adds the
-benchmarks to each build, and `PACKAGES` names the Ubuntu packages of `apt`.
+benchmarks to each build, `WERROR=true` adds `--ghc-options=-Werror` to each
+build (the same in every step, or Stack configures the package again), and
+`PACKAGES` names the Ubuntu packages of `apt`.
 Together the three builds are the build of
 `stack build --test --haddock --no-haddock-deps`, cut so that each shows its
 time. The `haddock` step runs Haddock every time (`--force-dirty`), because
@@ -370,7 +385,7 @@ ci-local --apt "libsecp256k1-dev pkg-config" --bench --docs \
   --line-length 120 --base origin/master ~/Source/haskoin-core
 ```
 
-The options repeat the workflow's inputs (`--apt`, `--bench`, `--docs`,
+The options repeat the workflow's inputs (`--apt`, `--bench`, `--werror`, `--docs`,
 `--line-length`, `--env`); `--job os` or `lines` runs one job, and `--commit`
 tests a commit other than `HEAD`. `ci-local --help` lists them all. A package's
 own workflow may call scripts of the package next to the shared one; `--job
@@ -458,10 +473,19 @@ every C library as missing.
 | --- | --- | --- |
 | `apt-packages` | none | Ubuntu packages that the build with the OS libraries needs, separated by spaces |
 | `bench` | `false` | Compile the benchmarks too, without running them |
+| `werror` | `false` | Build with `-Werror`, so that a warning in the package fails the build; the cache is named `stack-werror-os-...` |
 | `env` | none | Environment of the build and the tests, one `NAME=value` per line |
 | `timeout-minutes` | `120` | Longest run of the job |
 | `line-length` | `0` | Fail on an added line of this many characters or more (`check-long-lines`); `0`: no check |
 | `docs-check` | `false` | Run the documentation check of `haskell-dev` after the tests |
+
+`werror` is for a package that builds without warnings: it passes
+`--ghc-options=-Werror` to the builds of `stack-ci`, to the package's own
+components only. With it the Stack cache has its own name, so that its first run
+is a clean build and the cache never holds objects compiled without the option;
+without it the name is unchanged. Set `werror = true` in `haskell-dev.toml` too,
+so that the development build agrees. `-Werror` is not put in the package, so
+the package published on Hackage is unchanged.
 
 The two checks are for a package that keeps those rules. `line-length` runs as a
 job of its own, `No long line added`, which compares a pull request with its

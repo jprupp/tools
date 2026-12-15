@@ -6,8 +6,8 @@
 #
 #   job.sh os|lines|script
 #
-# Settings come from the environment: PACKAGES, BENCH (true or false), DOCS
-# (true or false), LIMIT, BASE, EXTRA_ENV (NAME=value a line), SCRIPTS (a
+# Settings come from the environment: PACKAGES, BENCH and WERROR (true or false),
+# DOCS (true or false), LIMIT, BASE, EXTRA_ENV (NAME=value a line), SCRIPTS (a
 # command a line, for the job script).
 set -euo pipefail
 

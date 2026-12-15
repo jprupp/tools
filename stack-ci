@@ -22,7 +22,8 @@
 #                 whose suite is not an hspec suite named spec runs it in one
 #                 process, as `stack build --test` does
 #
-# The build is in steps, so that each shows how long it takes.
+# The build is in steps, so that each shows how long it takes. With WERROR=true
+# every build gets --ghc-options=-Werror, the same in each step.
 set -euo pipefail
 
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
@@ -40,6 +41,10 @@ install=()
 components=(--test)
 [ "${BENCH:-false}" = true ] && components+=(--bench --no-run-benchmarks)
 
+# warnings are errors, in the package only: the same option in every step, or Stack configures again
+werror=()
+[ "${WERROR:-false}" = true ] && werror=(--ghc-options=-Werror)
+
 case $2 in
   apt)
     sudo apt-get update
@@ -48,14 +53,14 @@ case $2 in
     sudo apt-get install -y ${PACKAGES:-}
     ;;
   dependencies)
-    stack "$nix" build "${install[@]}" --only-dependencies "${components[@]}"
+    stack "$nix" build "${install[@]}" --only-dependencies "${components[@]}" "${werror[@]}"
     ;;
   package)
-    stack "$nix" build "${install[@]}" "${components[@]}" --no-run-tests
+    stack "$nix" build "${install[@]}" "${components[@]}" "${werror[@]}" --no-run-tests
     ;;
   haddock)
-    stack "$nix" build "${install[@]}" "${components[@]}" --no-run-tests --haddock --no-haddock-deps \
-      --force-dirty
+    stack "$nix" build "${install[@]}" "${components[@]}" "${werror[@]}" --no-run-tests --haddock \
+      --no-haddock-deps --force-dirty
     ;;
   tests)
     # haskell-dev splits only an hspec suite named spec; a package with another
@@ -63,7 +68,7 @@ case $2 in
     if [ -x "$(stack "$nix" path --dist-dir)/build/spec/spec" ]; then
       python3 "$here/haskell-dev" test --stack --no-build --stack-option="$nix"
     else
-      stack "$nix" build "${install[@]}" "${components[@]}"
+      stack "$nix" build "${install[@]}" "${components[@]}" "${werror[@]}"
     fi
     ;;
   *) usage ;;

@@ -36,6 +36,10 @@ on:
         description: Compile the benchmarks too, without running them
         type: boolean
         default: false
+      werror:
+        description: Build the package with -Werror, so that a warning fails the build; it has its own cache
+        type: boolean
+        default: false
       env:
         description: Environment of the build and the tests, one NAME=value a line
         type: string
@@ -127,12 +131,22 @@ jobs:
       # gcc for ld.gold (-fuse-ld=gold in its settings), which 26.04 does not
       # install. Every C link test then fails, and Cabal reports the C
       # libraries of the package as missing.
+      #
+      # A build with -Werror has a cache of its own, named stack-werror-os-...
+      # (the part right after "stack-", so that no name is the start of the
+      # other): it then holds only what was compiled with -Werror. The name
+      # of a build without it is as it always was.
       - name: Name the OS release
         id: os
+        env:
+          WERROR: ${{ inputs.werror }}
         run: |
           . /etc/os-release
           echo "OS release $ID-$VERSION_ID"
           echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+          prefix=stack-
+          [ "$WERROR" = true ] && prefix=stack-werror-
+          echo "cache-prefix=${prefix}os-$RUNNER_OS-$ID-$VERSION_ID-" >> "$GITHUB_OUTPUT"
 
       - name: Cache Stack
         id: cache
@@ -141,9 +155,9 @@ jobs:
           path: |
             ~/.stack
             .stack-work
-          key: "stack-os-${{ runner.os }}-${{ steps.os.outputs.release }}-\
+          key: "${{ steps.os.outputs.cache-prefix }}\
             ${{ hashFiles('stack.yaml', 'stack.yaml.lock', '**/package.yaml') }}"
-          restore-keys: stack-os-${{ runner.os }}-${{ steps.os.outputs.release }}-
+          restore-keys: ${{ steps.os.outputs.cache-prefix }}
 
       # A cache of another stack.yaml.lock can hold packages built from git
       # at another commit, under the names of the new ones (drop-git-deps)
@@ -156,21 +170,26 @@ jobs:
       - name: Build the dependencies
         env:
           BENCH: ${{ inputs.bench }}
+          WERROR: ${{ inputs.werror }}
         run: .jprupp-tools/stack-ci --no-nix dependencies
 
       - name: Build the package
         env:
           BENCH: ${{ inputs.bench }}
+          WERROR: ${{ inputs.werror }}
         run: .jprupp-tools/stack-ci --no-nix package
 
       - name: Build the documentation
         env:
           BENCH: ${{ inputs.bench }}
+          WERROR: ${{ inputs.werror }}
         run: .jprupp-tools/stack-ci --no-nix haddock
 
       # The built suite, in several processes as haskell-dev test does
       # (--no-build). The failures are printed at the end.
       - name: Run the tests
+        env:
+          WERROR: ${{ inputs.werror }}
         run: .jprupp-tools/stack-ci --no-nix tests
 
       # In a work folder of its own
