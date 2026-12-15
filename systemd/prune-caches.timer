@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly pruning of the old GitHub Actions caches
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

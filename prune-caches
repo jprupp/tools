@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Delete the old GitHub Actions caches of the Stack workflow (haskell-stack.yml) of the repositories listed in
+~/.config/prune-caches.conf, so that they do not fill the 10 GB that a repository may hold.
+
+    prune-caches [--dry-run] [--config FILE] [--repo OWNER/NAME]...
+
+Run it on your own computer, by hand or by the weekly timer in systemd/, with your login of `gh`. The shared
+workflow has no permission to delete caches, as a reusable workflow cannot raise the permissions of its caller.
+
+The config file has one line `REPOS=jprupp/haskoin-store jprupp/haskoin-core ...` (--repo replaces it). Add a
+repository when its CI first calls the shared workflow.
+
+Of the caches of each repository it deletes:
+
+1. all but the newest of each ref and each restore-key prefix of the workflow: `stack-deps-OS-SNAPSHOT-`,
+   `stack-work-plain-OS-SNAPSHOT-` and `stack-work-werror-OS-SNAPSHOT-`;
+2. every such cache of a ref refs/pull/N/merge, when pull request N is closed or merged;
+3. the caches of the old workflow, one archive each, `stack-os-...` and `stack-werror-os-...`, once a
+   `stack-deps-` cache exists on the default branch, so that master keeps its old cache until the new one is there.
+
+Any other key is never touched. A cache is deleted by its id, never by its key (a key can match several caches).
+With --dry-run it prints the plan and deletes nothing.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "prune-caches.conf")
+
+# A key of the workflow: the prefix that restores it, and what is after it (the run and its attempt, or the commit)
+DEPS_KEY = re.compile(r"^(stack-deps-.+-)\d+-\d+$")
+WORK_KEY = re.compile(r"^(stack-work-(?:plain|werror)-.+-)[0-9a-f]{40}$")
+OLD_KEY = re.compile(r"^stack-(?:werror-)?os-")
+PULL_REF = re.compile(r"^refs/pull/(\d+)/merge$")
+
+
+def prefix_of(key):
+    """The restore-key prefix of a key of the workflow, or None for another key"""
+    for pattern in (DEPS_KEY, WORK_KEY):
+        found = pattern.match(key)
+        if found:
+            return found.group(1)
+    return None
+
+
+def plan(caches, default_ref, closed_pulls):
+    """The caches to delete, as (cache, reason) pairs, in the order of the list.
+
+    `caches` is the JSON of `gh cache list`: dicts with id, key, ref, sizeInBytes and createdAt.
+    `default_ref` is the ref of the default branch, such as refs/heads/master. `closed_pulls` holds the numbers of
+    the pull requests that are closed or merged.
+    """
+    reasons = {}
+    newest = {}
+    for cache in caches:
+        prefix = prefix_of(cache["key"])
+        if prefix is not None:
+            group = (cache["ref"], prefix)
+            if group not in newest or cache["createdAt"] > newest[group]["createdAt"]:
+                newest[group] = cache
+    has_deps_on_default = any(
+        DEPS_KEY.match(cache["key"]) and cache["ref"] == default_ref for cache in caches
+    )
+    for cache in caches:
+        prefix = prefix_of(cache["key"])
+        pull = PULL_REF.match(cache["ref"])
+        if prefix is not None and pull and int(pull.group(1)) in closed_pulls:
+            reasons[cache["id"]] = "pull request %s is closed" % pull.group(1)
+        elif prefix is not None and newest[(cache["ref"], prefix)]["id"] != cache["id"]:
+            reasons[cache["id"]] = "older than the newest of this ref and prefix"
+        elif OLD_KEY.match(cache["key"]) and has_deps_on_default:
+            reasons[cache["id"]] = "cache of the old workflow, and the new one is on %s" % default_ref
+        elif OLD_KEY.match(cache["key"]) and pull and int(pull.group(1)) in closed_pulls:
+            reasons[cache["id"]] = "pull request %s is closed" % pull.group(1)
+    return [(cache, reasons[cache["id"]]) for cache in caches if cache["id"] in reasons]
+
+
+def gh(*arguments, check=True):
+    """Run gh and give its output, or stop the repository with its error"""
+    done = subprocess.run(["gh", *arguments], capture_output=True, text=True)
+    if check and done.returncode != 0:
+        raise RuntimeError("gh %s: %s" % (" ".join(arguments), (done.stderr or done.stdout).strip()))
+    return done
+
+
+def read_repos(config):
+    """The repositories of the REPOS line of the config file"""
+    try:
+        with open(config) as lines:
+            for line in lines:
+                line = line.split("#", 1)[0].strip()
+                if line.startswith("REPOS="):
+                    return line[len("REPOS=") :].strip().strip("\"'").split()
+    except FileNotFoundError:
+        sys.exit("prune-caches: no config file %s; it needs a line REPOS=OWNER/NAME ..." % config)
+    sys.exit("prune-caches: no REPOS= line in %s" % config)
+
+
+def megabytes(size):
+    return "%.0f MB" % (size / 1e6)
+
+
+def prune(repo, dry_run):
+    """Plan, print and carry out the deletions of one repository. Give True when all went well."""
+    listed = gh("cache", "list", "-R", repo, "--limit", "1000", "--json", "id,key,ref,sizeInBytes,createdAt")
+    caches = json.loads(listed.stdout)
+    default = gh("repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name").stdout.strip()
+    pulls = {int(PULL_REF.match(c["ref"]).group(1)) for c in caches if PULL_REF.match(c["ref"])}
+    closed = set()
+    for number in sorted(pulls):
+        state = gh("pr", "view", str(number), "-R", repo, "--json", "state", "-q", ".state").stdout.strip()
+        if state in ("CLOSED", "MERGED"):
+            closed.add(number)
+    deletions = plan(caches, "refs/heads/" + default, closed)
+    print("%s: %d caches, %s" % (repo, len(caches), megabytes(sum(c["sizeInBytes"] for c in caches))))
+    ok = True
+    for cache, reason in deletions:
+        print(
+            "  delete %-12s %9s  %-24s %s  (%s)"
+            % (cache["id"], megabytes(cache["sizeInBytes"]), cache["ref"], cache["key"], reason)
+        )
+        if dry_run:
+            continue
+        # by id; a cache that is gone is not a failure
+        done = gh("cache", "delete", str(cache["id"]), "-R", repo, check=False)
+        text = done.stderr + done.stdout
+        if done.returncode != 0 and "Could not find" not in text and "404" not in text:
+            print("  prune-caches: could not delete %s: %s" % (cache["id"], text.strip()), file=sys.stderr)
+            ok = False
+    left = sum(c["sizeInBytes"] for c in caches) - sum(c["sizeInBytes"] for c, _ in deletions)
+    print("  %s %d caches, %s left" % ("would delete" if dry_run else "deleted", len(deletions), megabytes(left)))
+    return ok
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Delete the old caches of the Stack workflow of jprupp/tools.")
+    parser.add_argument("--dry-run", action="store_true", help="print the plan and delete nothing")
+    parser.add_argument("--config", default=CONFIG, help="the config file (default: %(default)s)")
+    parser.add_argument(
+        "--repo", action="append", metavar="OWNER/NAME", help="a repository, instead of the config file"
+    )
+    args = parser.parse_args()
+    repos = args.repo or read_repos(args.config)
+    ok = True
+    for repo in repos:
+        try:
+            ok = prune(repo, args.dry_run) and ok
+        except (RuntimeError, ValueError) as error:
+            print("prune-caches: %s: %s" % (repo, error), file=sys.stderr)
+            ok = False
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
