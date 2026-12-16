@@ -28,10 +28,13 @@
 # packages from git depend on each other, and a missed link would leave a
 # stale build.
 #
-# --record writes the record of the pins of the checkout. Run it after the
-# build of the dependencies has succeeded, and before the cache of ~/.stack
-# is saved: a run that fails before then does not hide a pin change from the
-# next one. Without --if-changed the packages are dropped as always.
+# --record writes the record of the pins of the checkout, as they were when
+# this script last ran without --record (kept in the record file + ".next"):
+# the build may complete the lock file, and a record read after it would
+# differ from the next checkout's pins and drop everything every run. Run it
+# after the build of the dependencies has succeeded, and before the cache of
+# ~/.stack is saved: a run that fails before then does not hide a pin change
+# from the next one. Without --if-changed the packages are dropped as always.
 #
 # The shared CI workflow runs this on every run. Packages from Hackage that
 # depend on a package from git are not dropped: none of the packages of this
@@ -118,10 +121,17 @@ record() { pins | LC_ALL=C sort; }
 
 if [ "$record_only" = true ]; then
   mkdir -p "$(dirname "$record_file")"
-  record > "$record_file"
+  if [ -f "$record_file.next" ]; then
+    mv "$record_file.next" "$record_file"
+  else
+    record > "$record_file"
+  fi
   echo "drop-git-deps: recorded $(wc -l < "$record_file") git pins"
   exit 0
 fi
+
+mkdir -p "$(dirname "$record_file")"
+record > "$record_file.next"
 
 if [ "$if_changed" = true ] && [ -f "$record_file" ] && [ "$(record)" = "$(cat "$record_file")" ]; then
   echo "drop-git-deps: the git pins are those of the last build: nothing dropped"

@@ -175,6 +175,20 @@ class DropGitDeps(unittest.TestCase):
         self.box.drop("--if-changed")
         self.assertEqual(self.box.confs(), ["hashtables-1.4.2"])
 
+    def test_a_lock_completed_by_the_build_is_not_recorded(self):
+        # a commit moved a pin in stack.yaml and left an old lock file; the build
+        # completes the lock file before --record; the record must be the pins
+        # as checked out, or the next run of the same commit drops everything
+        self.box.pins()
+        self.box.write(os.path.join(self.box.repo, "stack.yaml"), STACK_YAML % {"warpy": C, "core": B})
+        self.box.drop("--if-changed")
+        self.box.pins(warpy=C)  # what Stack's build writes back
+        self.box.assertion(self.box.run("--record"))
+        self.box.pins()
+        self.box.write(os.path.join(self.box.repo, "stack.yaml"), STACK_YAML % {"warpy": C, "core": B})
+        done = self.box.drop("--if-changed")
+        self.assertIn("nothing dropped", done.stdout)
+
     def test_the_record_holds_the_names_and_the_commits_sorted(self):
         self.box.pins()
         self.box.assertion(self.box.run("--record"))
