@@ -7,6 +7,7 @@ Run them from the root of the repository: python3 -m unittest discover -s tests
 import importlib.machinery
 import importlib.util
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -280,6 +281,102 @@ class ABuiltSuite(unittest.TestCase):
                 spec = dev.test_binary(dev.WORK_DIR, ["--nix"])
         self.assertEqual(spec, os.path.join("dist", "build", "spec", "spec"))
         self.assertEqual(path.call_args.args[0], ["stack", "--nix", "--work-dir", ".stack-work", "path", "--dist-dir"])
+
+
+HADDOCK_PRINTED = """Warning: Haskoin.Store.Web: could not find link destinations for:
+\t- Haskoin.Store.Web.Limit
+Warning: Haskoin.Store.Common: could not find link destinations for:
+\t- Foo.Bar.Baz
+"""
+
+
+class DocsWithoutBuilding(unittest.TestCase):
+    def test_the_arguments(self):
+        argv = ["haskell-dev", "docs", "--stack", "--no-build", "--stack-option=--no-nix"]
+        with mock.patch("sys.argv", argv):
+            args = dev.arguments()
+        self.assertTrue(args.no_build)
+        self.assertEqual(args.stack_option, ["--no-nix"])
+        self.assertEqual(args.builder, "stack")
+
+    def test_the_build_is_the_default(self):
+        with mock.patch("sys.argv", ["haskell-dev", "docs"]):
+            args = dev.arguments()
+        self.assertFalse(args.no_build)
+        self.assertEqual(args.stack_option, [])
+
+    def test_nix_and_cabal_refuse_the_options_of_stack(self):
+        for builder in ("Nix", "Cabal"):
+            for flags in (["--no-build"], ["--stack-option=--no-nix"]):
+                with mock.patch("sys.argv", ["haskell-dev", "docs"] + flags):
+                    args = dev.arguments()
+                with self.assertRaisesRegex(SystemExit, "for the builder stack"):
+                    dev.refuse_stack_only_options(args, builder)
+
+    def test_a_plain_docs_run_and_a_test_run_are_not_refused(self):
+        for command in (["docs"], ["test", "--no-build"], ["build"]):
+            with mock.patch("sys.argv", ["haskell-dev"] + command):
+                args = dev.arguments()
+            dev.refuse_stack_only_options(args, "Nix")
+
+    def in_a_folder(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        old = os.getcwd()
+        os.chdir(folder.name)
+        self.addCleanup(os.chdir, old)
+        return folder.name
+
+    def test_the_error_without_the_output_file_names_it(self):
+        self.in_a_folder()
+        with self.assertRaisesRegex(SystemExit, "no .stack-work/haddock-output.txt"):
+            dev.docs_built([], dev.settings_of({}))
+
+    def test_the_same_problems_from_a_saved_output_as_from_a_build(self):
+        self.in_a_folder()
+        os.makedirs(".stack-work")
+        with open(dev.HADDOCK_OUTPUT, "w") as f:
+            f.write(HADDOCK_PRINTED)
+        seen = []
+
+        def check(printed, generated, dist, dependencies):
+            seen.append((printed, dist))
+            return 0
+
+        class Build:
+            stdout = [line + "\n" for line in HADDOCK_PRINTED.splitlines()]
+
+            def wait(self):
+                return 0
+
+        with mock.patch.object(dev, "check_docs", side_effect=check):
+            with mock.patch.object(dev.subprocess, "check_output", return_value="dist\n"):
+                self.assertEqual(dev.docs_built([], dev.settings_of({})), 0)
+                with mock.patch.object(dev.subprocess, "Popen", return_value=Build()):
+                    with mock.patch.object(dev.sys.stdout, "write"):
+                        self.assertEqual(dev.docs(dev.settings_of({})), 0)
+        (from_a_file, _), (from_a_build, _) = seen
+        self.assertEqual(from_a_file, from_a_build)
+        self.assertTrue(from_a_file)
+
+    def test_the_files_and_the_modules_of_the_dependencies_come_from_the_work_folder_with_the_options(self):
+        self.in_a_folder()
+        os.makedirs(".stack-work")
+        with open(dev.HADDOCK_OUTPUT, "w") as f:
+            f.write(HADDOCK_PRINTED)
+        modules = []
+
+        def check(printed, generated, dist, dependencies):
+            modules.append(dependencies(set()))
+            return 0
+
+        with mock.patch.object(dev, "check_docs", side_effect=check):
+            with mock.patch.object(dev.subprocess, "check_output", side_effect=["dist\n", "base 4.0\n", ""]) as stack:
+                dev.docs_built(["--no-nix"], dev.settings_of({}))
+        calls = [call.args[0] for call in stack.call_args_list]
+        self.assertEqual(calls[0], ["stack", "--no-nix", "--work-dir", ".stack-work", "path", "--dist-dir"])
+        for call in calls[1:]:
+            self.assertEqual(call[:4], ["stack", "--no-nix", "--work-dir", ".stack-work"])
 
 
 class TheColoursOfHspec(unittest.TestCase):

@@ -124,7 +124,7 @@ checkout() {
   local rev=${commit:-$(git -C "$dir/src" rev-parse origin/HEAD 2> /dev/null || git -C "$source" rev-parse HEAD)}
   git -C "$dir/src" checkout -q -f --detach "$rev" || return 1
   # drop everything but the build caches, so a stale file cannot hide a problem
-  git -C "$dir/src" clean -q -fdx -e .stack-work -e .stack-work-docs -e .jprupp-tools
+  git -C "$dir/src" clean -q -fdx -e .stack-work -e .jprupp-tools
   rm -rf "$dir/src/.jprupp-tools"
   git clone -q "$tools" "$dir/src/.jprupp-tools"
 }
@@ -245,7 +245,7 @@ run_in_vm() {
   provision_vm || { stop_vm; return 1; }
   # the checkout, with the tools, without the build caches of the container mode
   vm_ssh 'mkdir -p ~/src ~/steps'
-  rsync -a --delete --exclude .stack-work --exclude .stack-work-docs -e "ssh ${ssh_opts[*]} -p $vm_port" \
+  rsync -a --delete --exclude .stack-work -e "ssh ${ssh_opts[*]} -p $vm_port" \
     "$src/" runner@127.0.0.1:src/
   rsync -a -e "ssh ${ssh_opts[*]} -p $vm_port" "$files/steps/job.sh" runner@127.0.0.1:steps/
   # the settings of job.sh, quoted for the remote shell

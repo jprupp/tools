@@ -1,0 +1,11 @@
+[Unit]
+Description=Delete the old GitHub Actions caches of the Stack workflow
+Documentation=https://github.com/jprupp/tools#prune-caches
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# the checkout of jprupp/tools: change the path to where it is; gh must be logged in as the user
+ExecStart=%h/Source/tools/prune-caches
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin

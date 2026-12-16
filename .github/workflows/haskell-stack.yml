@@ -16,9 +16,15 @@ name: Haskell with Stack
 # another setting (a build with Nix, an install of containers), is run on
 # one's own machine before a release, not here.
 #
-# The job also builds the Haddock documentation, so broken markup fails CI,
-# and first rejects a stack.yaml that names a local path
-# (check-stack-paths).
+# The job also builds the Haddock documentation, once, so broken markup fails
+# CI, and first rejects a stack.yaml that names a local path
+# (check-stack-paths). The documentation check reads that one build.
+#
+# Two caches, each saved only when it changed: the dependencies (~/.stack:
+# GHC, pantry, the built dependencies), when a build changed them, and the
+# build of the package (.stack-work), by every run that is no pull request.
+# The old caches of the repository are pruned by prune-caches, on one's own
+# computer: this workflow has no permission to delete them.
 #
 # Two checks of the project rules are there for a package that asks: no
 # added line too long (check-long-lines), and no new problem of the
@@ -56,6 +62,10 @@ on:
         description: Fail on a problem of the haskell-dev documentation check that known-doc-problems.txt lacks
         type: boolean
         default: false
+      tools-ref:
+        description: Branch or commit of jprupp/tools whose scripts the jobs use; to try a branch of it, name it here and in the uses of this workflow
+        type: string
+        default: master
 
 # The jobs read the repository and change nothing on GitHub
 permissions:
@@ -76,6 +86,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: jprupp/tools
+          ref: ${{ inputs.tools-ref }}
           path: .jprupp-tools
 
       # A pull request is compared with its base, and a push with the commit
@@ -102,6 +113,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: jprupp/tools
+          ref: ${{ inputs.tools-ref }}
           path: .jprupp-tools
 
       - name: Reject local path dependencies
@@ -126,44 +138,70 @@ jobs:
           stack-version: latest
           stack-no-global: true
 
-      # The cache is kept per release of the OS: Stack configures the GHC it
+      # The caches are kept per release of the OS: Stack configures the GHC it
       # installs for the tools it finds, and a GHC set up on Ubuntu 24.04 asks
       # gcc for ld.gold (-fuse-ld=gold in its settings), which 26.04 does not
       # install. Every C link test then fails, and Cabal reports the C
-      # libraries of the package as missing.
+      # libraries of the package as missing. They are kept per snapshot too:
+      # a new one has a new GHC and new dependencies, and the old ones would
+      # only be carried along.
       #
-      # A build with -Werror has a cache of its own, named stack-werror-os-...
-      # (the part right after "stack-", so that no name is the start of the
-      # other): it then holds only what was compiled with -Werror. The name
-      # of a build without it is as it always was.
-      - name: Name the OS release
-        id: os
+      # A build with -Werror has a work cache of its own, named
+      # stack-work-werror-... (neither name starts the other): it then holds
+      # only what was compiled with -Werror. The dependencies are the same
+      # with or without it, as it goes to the package's own components only.
+      - name: Name the caches
+        id: names
         env:
           WERROR: ${{ inputs.werror }}
         run: |
           . /etc/os-release
           echo "OS release $ID-$VERSION_ID"
-          echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
-          prefix=stack-
-          [ "$WERROR" = true ] && prefix=stack-werror-
-          echo "cache-prefix=${prefix}os-$RUNNER_OS-$ID-$VERSION_ID-" >> "$GITHUB_OUTPUT"
+          snapshot=$(sed -n -E 's/^(resolver|snapshot):[[:space:]]*//p' stack.yaml | head -n 1 \
+            | sed -E "s/[[:space:]]*#.*//; s/[[:space:]]+\$//; s/^[\"']//; s/[\"']\$//")
+          if [ -z "$snapshot" ]; then
+            echo "stack.yaml names no resolver or snapshot" >&2
+            exit 1
+          fi
+          snapshot=$(printf '%s' "$snapshot" | tr -c 'A-Za-z0-9._\n-' '_')
+          echo "Snapshot $snapshot"
+          kind=plain
+          [ "$WERROR" = true ] && kind=werror
+          os="$RUNNER_OS-$ID-$VERSION_ID"
+          {
+            echo "deps-prefix=stack-deps-$os-$snapshot-"
+            echo "work-prefix=stack-work-$kind-$os-$snapshot-"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Cache Stack
-        id: cache
-        uses: actions/cache@v6
+      # The dependencies: the newest cache of this release and snapshot. The
+      # key of a save is new each time (the run and its attempt), as a cache
+      # is never changed after it is saved. Restore and save name the same path.
+      - name: Restore the dependencies
+        uses: actions/cache/restore@v6
         with:
-          path: |
-            ~/.stack
-            .stack-work
-          key: "${{ steps.os.outputs.cache-prefix }}\
-            ${{ hashFiles('stack.yaml', 'stack.yaml.lock', '**/package.yaml') }}"
-          restore-keys: ${{ steps.os.outputs.cache-prefix }}
+          path: ~/.stack
+          key: ${{ steps.names.outputs.deps-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.names.outputs.deps-prefix }}
 
-      # A cache of another stack.yaml.lock can hold packages built from git
-      # at another commit, under the names of the new ones (drop-git-deps)
+      # The build of the package: that of this commit, or else the newest
+      - name: Restore the build of the package
+        id: work
+        uses: actions/cache/restore@v6
+        with:
+          path: .stack-work
+          key: ${{ steps.names.outputs.work-prefix }}${{ github.sha }}
+          restore-keys: ${{ steps.names.outputs.work-prefix }}
+
+      # Packages from git are dropped only when a pin changed since the last
+      # build of the dependencies (the record of the pins is in ~/.stack): a
+      # cache of another stack.yaml.lock can hold packages built from git at
+      # another commit, under the names of the new ones (drop-git-deps)
       - name: Drop packages from git
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: .jprupp-tools/drop-git-deps stack --no-nix
+        run: .jprupp-tools/drop-git-deps --if-changed stack --no-nix
+
+      - name: Fingerprint the dependencies before the build
+        id: before
+        run: echo "hash=$(.jprupp-tools/stack-deps-fingerprint)" >> "$GITHUB_OUTPUT"
 
       # The build of `stack build --test --haddock --no-haddock-deps`, in
       # steps that each show their time (stack-ci, shared with ci-local)
@@ -173,12 +211,34 @@ jobs:
           WERROR: ${{ inputs.werror }}
         run: .jprupp-tools/stack-ci --no-nix dependencies
 
+      # Only after the build has passed, and before the save: the record is in
+      # the cache, and a failed build leaves the pins looking changed
+      - name: Record the git pins
+        run: .jprupp-tools/drop-git-deps --record
+
+      - name: Fingerprint the dependencies after the build
+        id: after
+        run: echo "hash=$(.jprupp-tools/stack-deps-fingerprint)" >> "$GITHUB_OUTPUT"
+
+      - name: Sizes of the dependency cache
+        if: steps.after.outputs.hash != steps.before.outputs.hash
+        run: du -sh ~/.stack/* | sort -h
+
+      - name: Save the dependencies
+        if: steps.after.outputs.hash != steps.before.outputs.hash
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.stack
+          key: ${{ steps.names.outputs.deps-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Build the package
+        id: package
         env:
           BENCH: ${{ inputs.bench }}
           WERROR: ${{ inputs.werror }}
         run: .jprupp-tools/stack-ci --no-nix package
 
+      # The one build of the documentation; what it prints is kept for the check
       - name: Build the documentation
         env:
           BENCH: ${{ inputs.bench }}
@@ -192,9 +252,26 @@ jobs:
           WERROR: ${{ inputs.werror }}
         run: .jprupp-tools/stack-ci --no-nix tests
 
-      # In a work folder of its own
+      # Reads the build of the documentation above and builds nothing
       # --stack: this is the Stack job, whatever builder haskell-dev.toml names
       - name: Check the documentation
         if: inputs.docs-check
-        run: python3 .jprupp-tools/haskell-dev docs --stack
+        run: python3 .jprupp-tools/haskell-dev docs --stack --no-build --stack-option=--no-nix
 
+      # Not on a pull request (its cache would be seen by it alone), and not
+      # when the cache of this very commit was restored. Saved when a later
+      # step failed too: the build of the package is worth keeping then.
+      - name: Prune the build of the package
+        if: >-
+          !cancelled() && github.event_name != 'pull_request'
+          && steps.work.outputs.cache-hit != 'true' && steps.package.outcome == 'success'
+        run: .jprupp-tools/stack-ci --no-nix prune-work
+
+      - name: Save the build of the package
+        if: >-
+          !cancelled() && github.event_name != 'pull_request'
+          && steps.work.outputs.cache-hit != 'true' && steps.package.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: .stack-work
+          key: ${{ steps.names.outputs.work-prefix }}${{ github.sha }}

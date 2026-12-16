@@ -2,10 +2,11 @@
 # Take out of Stack's snapshot databases the packages that stack.yaml takes
 # from git, so that the next build compiles them again.
 #
-#   drop-git-deps STACK-COMMAND...
+#   drop-git-deps [--if-changed] STACK-COMMAND...
+#   drop-git-deps --record
 #
-# for example `drop-git-deps stack --no-nix`. The command runs ghc-pkg,
-# with `exec`, to rebuild the caches of the databases.
+# for example `drop-git-deps --if-changed stack --no-nix`. The command runs
+# ghc-pkg, with `exec`, to rebuild the caches of the databases.
 #
 # Why: Stack names a package that it built from git by its version, its
 # flags and the names of its dependencies, not by its commit. Pin a new
@@ -18,16 +19,125 @@
 # built the old pin. Dropping every package from git costs their build
 # once, which the cache of the next run keeps.
 #
-# The shared CI workflow runs this when it restored a cache from another
-# stack.yaml.lock. Packages from Hackage that depend on a package from git
-# are not dropped: none of the packages of this family has one.
+# With --if-changed it drops them only when a pin changed since the last
+# --record: the record is the file ~/.stack/jprupp-git-pins, which holds the
+# name and the commit of each git pin, from the git entries of stack.yaml
+# and of stack.yaml.lock together (a commit may change the one and leave an
+# old lock file), sorted. The same pins: nothing is dropped. Other pins, or
+# no record: every package from git is dropped. All or nothing, as the
+# packages from git depend on each other, and a missed link would leave a
+# stale build.
+#
+# --record writes the record of the pins of the checkout, as they were when
+# this script last ran without --record (kept in the record file + ".next"):
+# the build may complete the lock file, and a record read after it would
+# differ from the next checkout's pins and drop everything every run. Run it
+# after the build of the dependencies has succeeded, and before the cache of
+# ~/.stack is saved: a run that fails before then does not hide a pin change
+# from the next one. Without --if-changed the packages are dropped as always.
+#
+# The shared CI workflow runs this on every run. Packages from Hackage that
+# depend on a package from git are not dropped: none of the packages of this
+# family has one.
 set -euo pipefail
 
-[ $# -gt 0 ] || { echo "usage: drop-git-deps STACK-COMMAND..." >&2; exit 2; }
+usage() {
+  echo "usage: drop-git-deps [--if-changed] STACK-COMMAND..." >&2
+  echo "       drop-git-deps --record" >&2
+  exit 2
+}
+
+if_changed=false
+record_only=false
+case ${1:-} in
+  --if-changed) if_changed=true; shift ;;
+  --record) record_only=true; shift ;;
+esac
+if [ "$record_only" = true ]; then
+  [ $# -eq 0 ] || usage
+else
+  [ $# -gt 0 ] || usage
+fi
 
 root=$(git rev-parse --show-toplevel 2> /dev/null) \
   || { echo "drop-git-deps: not in a git repository" >&2; exit 1; }
 cd "$root"
+
+record_file=$HOME/.stack/jprupp-git-pins
+
+# The pins of the checkout, one `lock NAME COMMIT` or `yaml NAME COMMIT` a
+# line, sorted: from the completed entries of the lock file, and from the git
+# entries of stack.yaml, which have the name of the repository only
+pins() {
+  if [ -f stack.yaml.lock ]; then
+    awk '
+      /^- completed:/ { git = 0; name = ""; commit = "" }
+      /^    git:/ { git = 1 }
+      /^    name:/ { name = $2 }
+      /^    commit:/ { commit = $2 }
+      /^  original:/ { if (git && name != "") print "lock " name " " commit }
+    ' stack.yaml.lock
+  fi
+  if [ -f stack.yaml ]; then
+    awk '
+      function value(text) { gsub(/^[ \t]*["'"'"']?|["'"'"']?[ \t]*$/, "", text); return text }
+      function flush() {
+        if (git != "") {
+          n = split(git, parts, "/")
+          name = parts[n]
+          sub(/\.git$/, "", name)
+          print "yaml " name " " commit
+        }
+        git = ""; commit = ""; indent = -1
+      }
+      function keys(text) {
+        if (text ~ /^git:/) git = value(substr(text, 5))
+        else if (text ~ /^commit:/) commit = value(substr(text, 8))
+      }
+      /^[ \t]*(#|$)/ { next }
+      {
+        match($0, /^[ ]*/)
+        here = RLENGTH
+        text = substr($0, here + 1)
+        if (indent >= 0 && here <= indent && text !~ /^-[ ]/) flush()
+        if (text ~ /^-[ ]/) {
+          if (indent < 0 || here <= indent) {
+            flush()
+            indent = here
+            rest = text
+            sub(/^-[ ]+/, "", rest)
+            keys(rest)
+          }
+          next
+        }
+        if (indent >= 0 && here > indent) keys(text)
+      }
+      END { flush() }
+    ' stack.yaml
+  fi
+}
+
+record() { pins | LC_ALL=C sort; }
+
+if [ "$record_only" = true ]; then
+  mkdir -p "$(dirname "$record_file")"
+  if [ -f "$record_file.next" ]; then
+    mv "$record_file.next" "$record_file"
+  else
+    record > "$record_file"
+  fi
+  echo "drop-git-deps: recorded $(wc -l < "$record_file") git pins"
+  exit 0
+fi
+
+mkdir -p "$(dirname "$record_file")"
+record > "$record_file.next"
+
+if [ "$if_changed" = true ] && [ -f "$record_file" ] && [ "$(record)" = "$(cat "$record_file")" ]; then
+  echo "drop-git-deps: the git pins are those of the last build: nothing dropped"
+  exit 0
+fi
+
 [ -f stack.yaml.lock ] || exit 0
 
 # the names of the packages whose completed entry in the lock file is a
