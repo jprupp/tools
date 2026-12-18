@@ -526,7 +526,8 @@ Hackage. A package's whole flake:
 (a C library that cabal2nix cannot name), `overlay` (Haskell packages that
 nixpkgs lacks), `cabalTools` (the tools of build-tool-depends, such as
 hspec-discover), `shellTools`, `testEnv` (variables for the tests, in the
-check phase and the shell) and more `packages`. The comment at the top of
+check phase and the shell), `checkEnv` (in the check phase only) and more
+`packages`. The comment at the top of
 [`nix/haskell-flake.nix`](nix/haskell-flake.nix) lists them all. `nixConfig`
 (the binary cache) stays in each flake: Nix reads it from no other place.
 
