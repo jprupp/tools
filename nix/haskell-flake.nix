@@ -26,6 +26,7 @@
 #     shellTools  more programs for the development shell
 #     testEnv     environment variables of the tests, set in their check
 #                 phase and in the development shell
+#     checkEnv    more of them, for the check phase only
 #     packages    more outputs of `packages`
 { nixpkgs
 , name
@@ -47,6 +48,7 @@ let
         cabalTools = hs: [ ];
         shellTools = [ ];
         testEnv = { };
+        checkEnv = { };
         packages = { };
       } // perSystem pkgs;
 
@@ -58,14 +60,15 @@ let
         fileset = lib.fileset.unions ([ librarySource ] ++ tests);
       };
 
-      testEnvExport = lib.concatStrings
-        (lib.mapAttrsToList (var: value: "export ${var}=${value}\n") extra.testEnv);
+      exports = env: lib.concatStrings
+        (lib.mapAttrsToList (var: value: "export ${var}=${value}\n") env);
+      testEnvExport = exports extra.testEnv;
 
       # The test variables go into the check phase only when there are any,
       # so that a package without them builds as plain nixpkgs would
       own = final: prev: {
-        ${name} = (if extra.testEnv == { } then lib.id else hl.overrideCabal (old: {
-          preCheck = (old.preCheck or "") + testEnvExport;
+        ${name} = (if extra.testEnv == { } && extra.checkEnv == { } then lib.id else hl.overrideCabal (old: {
+          preCheck = (old.preCheck or "") + testEnvExport + exports extra.checkEnv;
         })) (final.callCabal2nix name testSource extra.cabalArgs);
       };
       hs = pkgs.haskellPackages.extend (lib.composeExtensions extra.overlay own);
