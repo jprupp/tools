@@ -1097,10 +1097,15 @@ def files_git_lacks():
 
 def flake_has_dev_shell():
     """Whether the flake has devShells.<system>.default for the system of this machine. Without one, `nix
-    develop` would give the build environment of the package, which has no Cabal."""
+    develop` would give the build environment of the package, which has no Cabal.
+
+    The flake is named as a git repository (git+file), as `nix develop` names it: its tracked files only. A
+    bare path would make Nix copy the whole folder into its store, ignored build folders and all, which can
+    hold tens of gigabytes (.stack-work) and took six minutes on each run."""
     expression = "flake: (flake.devShells.${builtins.currentSystem} or {}) ? default"
+    flake = "builtins.getFlake %s" % json.dumps("git+file://" + os.getcwd())
     found = subprocess.run(
-        ["nix", "eval", "--impure", "--json", "--expr", "builtins.getFlake (toString ./.)", "--apply", expression],
+        ["nix", "eval", "--impure", "--json", "--expr", flake, "--apply", expression],
         capture_output=True,
         text=True,
     )
