@@ -15,6 +15,7 @@
 # Arguments:
 #   nixpkgs    the nixpkgs flake of the package
 #   name       the name of the package, and of its .cabal file in root
+#              (or package.yaml there, when git keeps no .cabal file)
 #   root       the folder of the package (./.)
 #   library    what the library reads besides the .cabal file and LICENSE
 #   tests      what the tests read besides that
@@ -24,6 +25,7 @@
 #     overlay     final: prev: Haskell packages that nixpkgs lacks or has too old
 #     cabalTools  hs -> the tools of build-tool-depends (hspec-discover)
 #     shellTools  more programs for the development shell
+#     shellLibraries  C libraries for the development shell (buildInputs)
 #     testEnv     environment variables of the tests, set in their check
 #                 phase and in the development shell
 #     checkEnv    more of them, for the check phase only
@@ -47,6 +49,7 @@ let
         overlay = final: prev: { };
         cabalTools = hs: [ ];
         shellTools = [ ];
+        shellLibraries = [ ];
         testEnv = { };
         checkEnv = { };
         packages = { };
@@ -54,7 +57,9 @@ let
 
       # Only what the build and the tests read, so that a change of the
       # README builds nothing
-      librarySource = lib.fileset.unions ([ (root + "/${name}.cabal") (root + "/LICENSE") ] ++ library);
+      cabalFile = root + "/${name}.cabal";
+      packageFile = if builtins.pathExists cabalFile then cabalFile else root + "/package.yaml";
+      librarySource = lib.fileset.unions ([ packageFile (root + "/LICENSE") ] ++ library);
       testSource = lib.fileset.toSource {
         inherit root;
         fileset = lib.fileset.unions ([ librarySource ] ++ tests);
@@ -91,6 +96,7 @@ let
       shell = hs.shellFor {
         packages = p: [ p.${name} ];
         nativeBuildInputs = [ pkgs.cabal-install pkgs.hpack ] ++ extra.shellTools;
+        buildInputs = extra.shellLibraries;
         shellHook = testEnvExport + ''
           export CABAL_CONFIG=${pkgs.writeText "cabal.config" ''
             repository nix-store
