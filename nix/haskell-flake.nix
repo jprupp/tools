@@ -61,10 +61,12 @@ let
       testEnvExport = lib.concatStrings
         (lib.mapAttrsToList (var: value: "export ${var}=${value}\n") extra.testEnv);
 
+      # The test variables go into the check phase only when there are any,
+      # so that a package without them builds as plain nixpkgs would
       own = final: prev: {
-        ${name} = hl.overrideCabal (old: {
+        ${name} = (if extra.testEnv == { } then lib.id else hl.overrideCabal (old: {
           preCheck = (old.preCheck or "") + testEnvExport;
-        }) (final.callCabal2nix name testSource extra.cabalArgs);
+        })) (final.callCabal2nix name testSource extra.cabalArgs);
       };
       hs = pkgs.haskellPackages.extend (lib.composeExtensions extra.overlay own);
 
