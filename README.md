@@ -497,6 +497,39 @@ implementation by processor features runs only the paths this processor has; and
 a GitHub runner has more preinstalled than the workflow names, which the image
 and the machine approximate with a list of packages.
 
+## Nix flakes
+
+The flake of this repository gives `lib.haskellFlake`, which makes the flake
+of one Haskell package from nixpkgs' own Haskell set: the package (its build
+runs its tests), `checks.default`, and the development shell that
+`haskell-dev --nix` builds in. That shell holds GHC with the dependencies of
+the package, cabal-install and hpack, and a Cabal configuration that names no
+Hackage. A package's whole flake:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    tools.url = "github:jprupp/tools";
+  };
+  outputs = { self, nixpkgs, tools }: tools.lib.haskellFlake {
+    inherit nixpkgs;
+    name = "nqe";
+    root = ./.;
+    library = [ ./src ];
+    tests = [ ./test ];
+  };
+}
+```
+
+`perSystem = pkgs: { ... }` gives what sets a package apart: `cabalArgs`
+(a C library that cabal2nix cannot name), `overlay` (Haskell packages that
+nixpkgs lacks), `cabalTools` (the tools of build-tool-depends, such as
+hspec-discover), `shellTools`, `testEnv` (variables for the tests, in the
+check phase and the shell) and more `packages`. The comment at the top of
+[`nix/haskell-flake.nix`](nix/haskell-flake.nix) lists them all. `nixConfig`
+(the binary cache) stays in each flake: Nix reads it from no other place.
+
 ## Shared CI workflow
 
 `.github/workflows/haskell-stack.yml` is the CI of every package. A package
