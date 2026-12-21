@@ -23,7 +23,7 @@ What each script needs on the machine:
 | `haskell-dev` | Python 3.11 or later, standard library only | `stack`; `cabal` and `nix` for those builders |
 | `haskell-release` | bash, Python 3.11 or later (`tomllib`) | `stack`, `curl`, `tar` |
 | `haskell-format` | bash | `ormolu`, `hpack` |
-| `check-long-lines` | Python | `git` |
+| `check-long-lines`, `check-test-timing` | Python | `git` |
 | `check-stack-paths`, `drop-git-deps`, `stack-ci` | bash | `stack` |
 | `stack-deps-fingerprint` | bash | `find`, `sha256sum` |
 | `prune-caches` | Python 3, standard library only | `gh`, logged in |
@@ -356,6 +356,20 @@ out: neither can be split. A file that hpack writes from `package.yaml`, such as
 the `.cabal` file of a package, is left out too: `package.yaml` is checked. Inside GitHub Actions each long line is an error
 annotation on its file.
 
+### `check-test-timing`
+
+Fails if the commit checked out adds a sleep or a clock read to a test, compared
+with a base commit: `check-test-timing origin/master`. It looks at the `.hs`
+files under a directory named `test`, `tests`, `spec` or `test-suite` (other
+git pathspecs can follow the base) for `threadDelay`, `sleep`, `registerDelay`,
+`getCurrentTime`, `getMonotonicTime`, `getMonotonicTimeNSec`, `getPOSIXTime`,
+`getSystemTime` and `diffUTCTime`. A test takes its verdict from events; where
+no event can be hooked it polls with a backoff of tens to hundreds of
+milliseconds, in the one module per package whose file name ends in
+`Backoff.hs`, which is left out. `timeout` is allowed, as a backstop. Only added
+lines count; comments on one line and strings do not. Inside GitHub Actions each
+line is an error annotation.
+
 ### `check-stack-paths`
 
 Fails if `stack.yaml` names a package by a path outside the repository, such as
@@ -612,6 +626,7 @@ starts with no cache.
 | `env` | none | Environment of the build and the tests, one `NAME=value` per line |
 | `timeout-minutes` | `120` | Longest run of the job |
 | `line-length` | `0` | Fail on an added line of this many characters or more (`check-long-lines`); `0`: no check |
+| `test-timing` | `false` | Fail on a sleep or clock read added to the tests (`check-test-timing`) |
 | `docs-check` | `false` | Run the documentation check of `haskell-dev` after the tests |
 | `tools-ref` | `master` | Branch or commit of jprupp/tools whose scripts the jobs use. To try a branch of this repository, name it twice: in `uses: ...@BRANCH` and here |
 
@@ -623,7 +638,7 @@ without the option; the dependency cache is the same with or without it. Set `we
 so that the development build agrees. `-Werror` is not put in the package, so
 the package published on Hackage is unchanged.
 
-The two checks are for a package that keeps those rules. `line-length` runs as a
+The checks are for a package that keeps those rules. `line-length` runs as a
 job of its own, `No long line added`, which compares a pull request with its
 base and a push with the commit before it; a push that makes a branch has
 nothing to compare with and passes. `docs-check` fails on a problem that
@@ -632,7 +647,7 @@ documentation build of the job, that of the step before the tests.
 
 The checks appear on GitHub as the name of the caller's job (`stack`), then the
 name of the job: `stack / Stack with OS libraries` and, with `line-length`,
-`stack / No long line added`.
+`stack / No long line added` and, with `test-timing`, `stack / No sleep added to tests`.
 
 The workflow asks for a token that can only read the repository. Actions of
 parties other than GitHub are pinned by commit, with their tag in a comment: a

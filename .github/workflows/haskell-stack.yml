@@ -26,9 +26,10 @@ name: Haskell with Stack
 # The old caches of the repository are pruned by prune-caches, on one's own
 # computer: this workflow has no permission to delete them.
 #
-# Two checks of the project rules are there for a package that asks: no
-# added line too long (check-long-lines), and no new problem of the
-# documentation check of haskell-dev. Each fails only on what a change adds,
+# Three checks of the project rules are there for a package that asks: no
+# added line too long (check-long-lines), no sleep or clock read added to the
+# tests (check-test-timing), and no new problem of the documentation check of
+# haskell-dev. Each fails only on what a change adds,
 # so that a package with old problems can take them.
 
 on:
@@ -58,6 +59,10 @@ on:
         description: Fail on an added line of this many characters or more (check-long-lines); 0 for no check
         type: number
         default: 0
+      test-timing:
+        description: Fail on a sleep or clock read that a change adds to the tests (check-test-timing)
+        type: boolean
+        default: false
       docs-check:
         description: Fail on a problem of the haskell-dev documentation check that known-doc-problems.txt lacks
         type: boolean
@@ -101,6 +106,33 @@ jobs:
             exit 0
           fi
           .jprupp-tools/check-long-lines "$BASE" "$LIMIT"
+
+  test-timing:
+    name: No sleep added to tests
+    if: inputs.test-timing
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      # The whole history, so that the commit to compare with is there
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/checkout@v7
+        with:
+          repository: jprupp/tools
+          ref: ${{ inputs.tools-ref }}
+          path: .jprupp-tools
+
+      - name: Check the added lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            echo "No commit to compare with: no line to check"
+            exit 0
+          fi
+          .jprupp-tools/check-test-timing "$BASE"
 
   os-libraries:
     name: Stack with OS libraries
