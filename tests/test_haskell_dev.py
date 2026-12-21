@@ -313,6 +313,29 @@ class DocsWithoutBuilding(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "for the builder stack"):
                     dev.refuse_stack_only_options(args, builder)
 
+    def test_the_cabal_builder_writes_the_cabal_file_with_hpack_of_the_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cwd = os.getcwd()
+            os.chdir(folder)
+            try:
+                with open("package.yaml", "w") as f:
+                    f.write("name: demo\n")
+                with mock.patch("subprocess.call", return_value=0) as call:
+                    self.assertEqual(dev.generate_cabal_file(dev.PLAIN_CABAL), 0)
+                call.assert_called_once_with(["hpack", "--silent"])
+                with mock.patch("subprocess.call", return_value=0) as call:
+                    dev.generate_cabal_file(dev.NIX_CABAL)
+                call.assert_called_once_with(["nix", "develop", "--command", "hpack", "--silent"])
+                with mock.patch("subprocess.call", side_effect=FileNotFoundError):
+                    with self.assertRaisesRegex(SystemExit, "none on the PATH"):
+                        dev.generate_cabal_file(dev.PLAIN_CABAL)
+                os.remove("package.yaml")
+                with mock.patch("subprocess.call") as call:
+                    self.assertEqual(dev.generate_cabal_file(dev.PLAIN_CABAL), 0)
+                call.assert_not_called()
+            finally:
+                os.chdir(cwd)
+
     def test_a_plain_docs_run_and_a_test_run_are_not_refused(self):
         for command in (["docs"], ["test", "--no-build"], ["build"]):
             with mock.patch("sys.argv", ["haskell-dev"] + command):

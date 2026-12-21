@@ -35,13 +35,15 @@ nix     the commands of cabal below, run in the development shell of the
         changed. The flake needs devShells.<system>.default, with
         cabal-install and hpack beside GHC, and a CABAL_CONFIG that names
         no Hackage, so that Cabal downloads nothing. hpack writes the
-        .cabal file from package.yaml first, as Stack would. Nix sees only
+        .cabal file from package.yaml first, as Stack would (git keeps no
+        .cabal file: it is written from package.yaml and ignored). Nix sees only
         the files git knows: a new file must be added first (git add -N is
         enough), and the run stops when one is not.
 cabal   `cabal build`, `cabal list-bin` and `cabal haddock`, in build folders of
         their own, dist-haskell-dev, dist-haskell-dev-release (test --release)
         and dist-haskell-dev-docs. The same tests and the same check of the
-        documentation. The package needs its .cabal file in the repository.
+        documentation. hpack, from the PATH, writes the .cabal file from
+        package.yaml first, as Stack would; git keeps no .cabal file.
 
 This script is for work on the code. It changes nothing in what is
 released: `stack build`, `stack test` and `stack bench` still build the
@@ -228,13 +230,16 @@ def main():
     os.chdir(repository_root())
     settings = read_settings()
     builder = builder_of(args.builder, settings.builder)
-    if not glob.glob(PROJECT_FILES[builder]):
+    if not glob.glob(PROJECT_FILES[builder]) and not (builder == "cabal" and glob.glob("*.cabal")):
         sys.exit(
             "haskell-dev: no %s at the root of the repository, for the builder %s" % (PROJECT_FILES[builder], builder)
         )
     if builder == "nix":
         sys.exit(main_nix(args, settings))
     if builder == "cabal":
+        hpack = generate_cabal_file(PLAIN_CABAL)
+        if hpack != 0:
+            sys.exit(hpack)
         sys.exit(main_cabal(args, settings))
     if args.command == "build":
         sys.exit(build(werror=settings.werror))
@@ -262,7 +267,8 @@ def run_tests(args, settings, spec, times_file):
 
 
 # The file at the root of the repository that each builder needs
-PROJECT_FILES = {"stack": "stack.yaml", "nix": "flake.nix", "cabal": "*.cabal"}
+# (Cabal takes package.yaml too: the .cabal file is written from it, and git need not keep it)
+PROJECT_FILES = {"stack": "stack.yaml", "nix": "flake.nix", "cabal": "package.yaml"}
 
 
 def builder_of(asked, setting):
@@ -1075,7 +1081,7 @@ def main_nix(args, settings):
             "GHC with the dependencies of the package from the flake's package set (shellFor), cabal-install, "
             "hpack, and a CABAL_CONFIG without Hackage (the flake of murmur3 has one)"
         )
-    hpack = generate_cabal_file()
+    hpack = generate_cabal_file(NIX_CABAL)
     if hpack != 0:
         return hpack
     return main_cabal(args, settings, NIX_CABAL)
@@ -1112,15 +1118,19 @@ def flake_has_dev_shell():
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
-def generate_cabal_file():
-    """Write the .cabal file again from package.yaml with the hpack of the development shell, as Stack does
-    before each build, and give the exit code of hpack. Cabal and the flake build from the .cabal file,
-    which Stack alone keeps up to date. hpack writes nothing when the .cabal file is the one of
-    package.yaml already.
+def generate_cabal_file(how):
+    """Write the .cabal file again from package.yaml with hpack, as Stack does before each build, and give
+    the exit code of hpack: that of the development shell for the Nix builder, that of the PATH for the
+    plain Cabal builder. Git keeps no .cabal file (it is written from package.yaml, and ignored), and Cabal
+    builds from it. hpack writes nothing when the .cabal file is the one of package.yaml already.
     """
     if not os.path.exists("package.yaml"):
         return 0
-    return subprocess.call(list(NIX_CABAL.run) + ["hpack", "--silent"])
+    command = list(how.run) + ["hpack", "--silent"]
+    try:
+        return subprocess.call(command)
+    except FileNotFoundError:
+        sys.exit("haskell-dev: the builder cabal writes the .cabal file with hpack, and there is none on the PATH")
 
 
 # The Cabal builder, on its own or in the development shell of the flake

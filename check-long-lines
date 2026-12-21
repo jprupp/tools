@@ -4,7 +4,7 @@
     check-long-lines BASE [LIMIT [PATTERN ...]]
 
 The lines that the commit checked out adds to BASE, a commit, in the files
-that fit the patterns (git pathspecs, by default *.hs *.yaml *.cabal *.md),
+that fit the patterns (git pathspecs, by default *.hs *.yaml *.md),
 must be shorter than LIMIT characters (120 by default). Only added lines
 count: a package with long lines from before can take the check, and lose
 those lines over time. A file that hpack writes from package.yaml is left
@@ -27,7 +27,7 @@ import subprocess
 import sys
 
 DEFAULT_LIMIT = 120
-DEFAULT_PATTERNS = ["*.hs", "*.yaml", "*.cabal", "*.md"]
+DEFAULT_PATTERNS = ["*.hs", "*.yaml", "*.md"]
 
 # The header of a hunk of a diff, with the first line of its new side
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
