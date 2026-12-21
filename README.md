@@ -22,7 +22,7 @@ What each script needs on the machine:
 | --- | --- | --- |
 | `haskell-dev` | Python 3.11 or later, standard library only | `stack`; `cabal` and `nix` for those builders |
 | `haskell-release` | bash, Python 3.11 or later (`tomllib`) | `stack`, `curl`, `tar` |
-| `haskell-format` | bash | `ormolu` |
+| `haskell-format` | bash | `ormolu`, `hpack` |
 | `check-long-lines` | Python | `git` |
 | `check-stack-paths`, `drop-git-deps`, `stack-ci` | bash | `stack` |
 | `stack-deps-fingerprint` | bash | `find`, `sha256sum` |
@@ -340,7 +340,8 @@ for plain `cabal`.
 
 Formats every Haskell file that git tracks with
 [ormolu](https://github.com/tweag/ormolu), in place. Arguments go to ormolu:
-`haskell-format --mode check` checks without changing anything.
+`haskell-format --mode check` checks without changing anything. It writes the
+`.cabal` file with `hpack` first, since ormolu reads the default extensions from it.
 
 ### `check-long-lines`
 

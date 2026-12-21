@@ -8,11 +8,19 @@
 # bench, app, Setup.hs, scripts. A list of directories in each repository
 # would miss a new one, and an untracked file is not yet part of the code.
 # Arguments go to ormolu, so `haskell-format --mode check` only checks.
+#
+# Ormolu reads the default extensions of a module from the .cabal file, which
+# git does not keep: hpack writes it from package.yaml first.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel 2> /dev/null) \
   || { echo "format: not in a git repository" >&2; exit 1; }
 cd "$root"
+
+if [ -f package.yaml ]; then
+  command -v hpack > /dev/null || { echo "format: hpack is needed, to write the .cabal file" >&2; exit 1; }
+  hpack --silent
+fi
 
 if [ $# -eq 0 ]; then
   set -- --mode inplace
