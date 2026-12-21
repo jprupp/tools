@@ -27,10 +27,10 @@ name: Haskell with Stack
 # computer: this workflow has no permission to delete them.
 #
 # Three checks of the project rules are there for a package that asks: no
-# added line too long (check-long-lines), no sleep or clock read added to the
-# tests (check-test-timing), and no new problem of the documentation check of
-# haskell-dev. Each fails only on what a change adds,
-# so that a package with old problems can take them.
+# added line too long (check-long-lines), no new problem of the documentation
+# check of haskell-dev, and a warning on a sleep or clock read added to the
+# tests (check-test-timing, which never fails). Each looks only at what a
+# change adds, so that a package with old problems can take them.
 
 on:
   workflow_call:
@@ -60,7 +60,7 @@ on:
         type: number
         default: 0
       test-timing:
-        description: Fail on a sleep or clock read that a change adds to the tests (check-test-timing)
+        description: Warn on a sleep or clock read that a change adds to the tests (check-test-timing)
         type: boolean
         default: false
       docs-check:
@@ -108,7 +108,7 @@ jobs:
           .jprupp-tools/check-long-lines "$BASE" "$LIMIT"
 
   test-timing:
-    name: No sleep added to tests
+    name: Sleeps added to tests (warning)
     if: inputs.test-timing
     runs-on: ubuntu-26.04
     timeout-minutes: 10
