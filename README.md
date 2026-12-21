@@ -361,7 +361,7 @@ annotation on its file.
 Fails if the commit checked out adds a sleep or a clock read to a test, compared
 with a base commit: `check-test-timing origin/master`. It looks at the `.hs`
 files under a directory named `test`, `tests`, `spec` or `test-suite` (other
-git pathspecs can follow the base) for `threadDelay`, `sleep`, `registerDelay`,
+git pathspecs can follow the base) for `threadDelay`, `registerDelay`,
 `getCurrentTime`, `getMonotonicTime`, `getMonotonicTimeNSec`, `getPOSIXTime`,
 `getSystemTime` and `diffUTCTime`. A test takes its verdict from events; where
 no event can be hooked it polls with a backoff of tens to hundreds of
