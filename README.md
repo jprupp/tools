@@ -22,7 +22,7 @@ What each script needs on the machine:
 | --- | --- | --- |
 | `haskell-dev` | Python 3.11 or later, standard library only | `stack`; `cabal` and `nix` for those builders |
 | `haskell-release` | bash, Python 3.11 or later (`tomllib`) | `stack`, `curl`, `tar` |
-| `haskell-format` | bash | `ormolu` |
+| `haskell-format` | bash | `ormolu`, `hpack` |
 | `check-long-lines` | Python | `git` |
 | `check-stack-paths`, `drop-git-deps`, `stack-ci` | bash | `stack` |
 | `stack-deps-fingerprint` | bash | `find`, `sha256sum` |
@@ -106,7 +106,8 @@ haskell-dev docs                    # build the documentation and check it
 **With Cabal.** With `builder = "cabal"` in `haskell-dev.toml`, or `--cabal`,
 `cabal build`, `cabal list-bin` and `cabal haddock` do the work, in the folders
 `dist-haskell-dev` (`-release` for `test --release`, `-docs` for `docs`), which
-git should ignore. The package needs its `.cabal` file in the repository. The
+git should ignore. It writes the `.cabal` file from `package.yaml` first with
+the `hpack` of the `PATH`, as Stack would (git keeps no `.cabal` file). The
 tests and the documentation check are the same. Any value of `builder` other
 than `stack`, `nix` or `cabal` is an error.
 
@@ -122,7 +123,8 @@ repository is a folder of the Nix store with the sources of the
 murmur3's flake has the smallest example. Every dependency comes from the shell
 and the flake's binary caches, never from Hackage. If the flake has no such
 shell, `haskell-dev` says what to add and stops. Before a build it writes the
-`.cabal` file from `package.yaml` with the shell's hpack, as Stack would, and it
+`.cabal` file from `package.yaml` with the shell's hpack, as Stack would (git keeps no
+`.cabal` file, see below), and it
 stops on a source file that git does not know, since Nix sees only what git
 tracks (`git add -N FILE` is enough). `nix build` of the flake stays the build
 of the whole package, with its tests, in Nix's sandbox: a check before a
@@ -320,18 +322,33 @@ line.
 
 **Jobs.** `JOBS` sets how many packages Stack builds at once, 2 by default.
 
+### The `.cabal` file is generated, never committed
+
+The packages keep no `.cabal` file in git: `package.yaml` is the one source and
+`*.cabal` is in `.gitignore`. A committed one goes stale (haskoin-core #519:
+Stack, which reads `package.yaml`, stayed green while the Nix build, which read
+the old `.cabal`, broke). Every tool writes or avoids it: Stack runs hpack
+before each build; `haskell-dev --nix` and `--cabal` run `hpack` first;
+`haskell-release` goes through `stack sdist` and `stack upload`, which put the
+`.cabal` that hpack writes into the source archive; the shared flake
+(`lib.haskellFlake`) and the shared CI workflow read `package.yaml` only, and
+`callCabal2nix` of a package, also one pinned by a git commit, runs hpack when
+git has no `.cabal` file. After a fresh clone run `hpack` once for an editor or
+for plain `cabal`.
+
 ### `haskell-format`
 
 Formats every Haskell file that git tracks with
 [ormolu](https://github.com/tweag/ormolu), in place. Arguments go to ormolu:
-`haskell-format --mode check` checks without changing anything.
+`haskell-format --mode check` checks without changing anything. It writes the
+`.cabal` file with `hpack` first, since ormolu reads the default extensions from it.
 
 ### `check-long-lines`
 
 Fails if the commit checked out adds a line that is too long, compared with a
 base commit: `check-long-lines origin/master`, or
 `check-long-lines BASE 100 '*.hs'` for another limit and other files. The
-default limit is 120 characters, applied to `*.hs`, `*.yaml`, `*.cabal` and
+default limit is 120 characters, applied to `*.hs`, `*.yaml` and
 `*.md`. Only added lines count, so a package with long lines from before can
 take the check. A line with a URL, or a row of a Markdown table (in a Markdown
 file, or in the Markdown of a YAML file such as an OpenAPI description), is left
