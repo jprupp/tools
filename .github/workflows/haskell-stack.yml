@@ -270,6 +270,22 @@ jobs:
           WERROR: ${{ inputs.werror }}
         run: .jprupp-tools/stack-ci --no-nix package
 
+      # Stack runs hpack before each build, so after the build of the package
+      # a .cabal file that package.yaml no longer matches has been rewritten
+      # (a change in the tree), and a missing one has been written (not in git)
+      - name: Cabal file matches package.yaml
+        run: |
+          status=0
+          for y in $(git ls-files -- 'package.yaml' '*/package.yaml'); do
+            d=$(dirname "$y")
+            if ! git ls-files --error-unmatch -- "$d"/*.cabal > /dev/null 2>&1; then
+              echo "::error::$d has a package.yaml but no committed .cabal file"
+              status=1
+            fi
+          done
+          git diff --exit-code -- '*.cabal' || { echo "::error::a committed .cabal file differs from what hpack writes from package.yaml"; status=1; }
+          exit $status
+
       # The one build of the documentation; what it prints is kept for the check
       - name: Build the documentation
         env:

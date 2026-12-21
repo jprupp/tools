@@ -15,7 +15,7 @@
 # Arguments:
 #   nixpkgs    the nixpkgs flake of the package
 #   name       the name of the package, and of its .cabal file in root
-#              (or package.yaml there, when git keeps no .cabal file)
+#              (or package.yaml there, when the .cabal file is missing)
 #   root       the folder of the package (./.)
 #   library    what the library reads besides the .cabal file and LICENSE
 #   tests      what the tests read besides that

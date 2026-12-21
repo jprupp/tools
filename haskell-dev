@@ -35,15 +35,15 @@ nix     the commands of cabal below, run in the development shell of the
         changed. The flake needs devShells.<system>.default, with
         cabal-install and hpack beside GHC, and a CABAL_CONFIG that names
         no Hackage, so that Cabal downloads nothing. hpack writes the
-        .cabal file from package.yaml first, as Stack would (git keeps no
-        .cabal file: it is written from package.yaml and ignored). Nix sees only
+        .cabal file from package.yaml first, as Stack would (git keeps the
+        .cabal file; hpack keeps it in step with package.yaml). Nix sees only
         the files git knows: a new file must be added first (git add -N is
         enough), and the run stops when one is not.
 cabal   `cabal build`, `cabal list-bin` and `cabal haddock`, in build folders of
         their own, dist-haskell-dev, dist-haskell-dev-release (test --release)
         and dist-haskell-dev-docs. The same tests and the same check of the
         documentation. hpack, from the PATH, writes the .cabal file from
-        package.yaml first, as Stack would; git keeps no .cabal file.
+        package.yaml first, as Stack would; git keeps the .cabal file too.
 
 This script is for work on the code. It changes nothing in what is
 released: `stack build`, `stack test` and `stack bench` still build the
@@ -267,7 +267,7 @@ def run_tests(args, settings, spec, times_file):
 
 
 # The file at the root of the repository that each builder needs
-# (Cabal takes package.yaml too: the .cabal file is written from it, and git need not keep it)
+# (Cabal takes package.yaml too: the .cabal file is written from it, and git keeps it)
 PROJECT_FILES = {"stack": "stack.yaml", "nix": "flake.nix", "cabal": "package.yaml"}
 
 
@@ -1121,7 +1121,7 @@ def flake_has_dev_shell():
 def generate_cabal_file(how):
     """Write the .cabal file again from package.yaml with hpack, as Stack does before each build, and give
     the exit code of hpack: that of the development shell for the Nix builder, that of the PATH for the
-    plain Cabal builder. Git keeps no .cabal file (it is written from package.yaml, and ignored), and Cabal
+    plain Cabal builder. Git keeps the .cabal file (generated from package.yaml), and Cabal
     builds from it. hpack writes nothing when the .cabal file is the one of package.yaml already.
     """
     if not os.path.exists("package.yaml"):

@@ -107,7 +107,7 @@ haskell-dev docs                    # build the documentation and check it
 `cabal build`, `cabal list-bin` and `cabal haddock` do the work, in the folders
 `dist-haskell-dev` (`-release` for `test --release`, `-docs` for `docs`), which
 git should ignore. It writes the `.cabal` file from `package.yaml` first with
-the `hpack` of the `PATH`, as Stack would (git keeps no `.cabal` file). The
+the `hpack` of the `PATH`, as Stack would (git keeps the `.cabal` file too). The
 tests and the documentation check are the same. Any value of `builder` other
 than `stack`, `nix` or `cabal` is an error.
 
@@ -123,7 +123,7 @@ repository is a folder of the Nix store with the sources of the
 murmur3's flake has the smallest example. Every dependency comes from the shell
 and the flake's binary caches, never from Hackage. If the flake has no such
 shell, `haskell-dev` says what to add and stops. Before a build it writes the
-`.cabal` file from `package.yaml` with the shell's hpack, as Stack would (git keeps no
+`.cabal` file from `package.yaml` with the shell's hpack, as Stack would (git keeps the
 `.cabal` file, see below), and it
 stops on a source file that git does not know, since Nix sees only what git
 tracks (`git add -N FILE` is enough). `nix build` of the flake stays the build
@@ -322,19 +322,18 @@ line.
 
 **Jobs.** `JOBS` sets how many packages Stack builds at once, 2 by default.
 
-### The `.cabal` file is generated, never committed
+### The `.cabal` file is generated and committed
 
-The packages keep no `.cabal` file in git: `package.yaml` is the one source and
-`*.cabal` is in `.gitignore`. A committed one goes stale (haskoin-core #519:
-Stack, which reads `package.yaml`, stayed green while the Nix build, which read
-the old `.cabal`, broke). Every tool writes or avoids it: Stack runs hpack
-before each build; `haskell-dev --nix` and `--cabal` run `hpack` first;
-`haskell-release` goes through `stack sdist` and `stack upload`, which put the
-`.cabal` that hpack writes into the source archive; the shared flake
-(`lib.haskellFlake`) and the shared CI workflow read `package.yaml` only, and
-`callCabal2nix` of a package, also one pinned by a git commit, runs hpack when
-git has no `.cabal` file. After a fresh clone run `hpack` once for an editor or
-for plain `cabal`.
+`package.yaml` is the one source; the `.cabal` file is written from it by hpack
+and committed, so that Stack does not warn about git dependencies without a
+`.cabal` file. A committed one can go stale (haskoin-core #519: Stack, which
+reads `package.yaml`, stayed green while the Nix build, which read the old
+`.cabal`, broke), so the shared CI workflow has a check, "Cabal file matches
+package.yaml": after Stack's build it fails when a `.cabal` file differs from
+what hpack wrote or is missing beside a `package.yaml`. Stack runs hpack before
+each build; `haskell-dev --nix` and `--cabal` run `hpack` first; `haskell-release`
+goes through `stack sdist` and `stack upload`. Commit the `.cabal` file that
+hpack writes with every change of `package.yaml`.
 
 ### `haskell-format`
 
