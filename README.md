@@ -358,7 +358,7 @@ annotation on its file.
 
 ### `check-test-timing`
 
-Fails if the commit checked out adds a sleep or a clock read to a test, compared
+Warns if the commit checked out adds a sleep or a clock read to a test, compared
 with a base commit: `check-test-timing origin/master`. It looks at the `.hs`
 files under a directory named `test`, `tests`, `spec` or `test-suite` (other
 git pathspecs can follow the base) for `threadDelay`, `registerDelay`,
@@ -368,7 +368,8 @@ no event can be hooked it polls with a backoff of tens to hundreds of
 milliseconds, in the one module per package whose file name ends in
 `Backoff.hs`, which is left out. `timeout` is allowed, as a backstop. Only added
 lines count; comments on one line and strings do not. Inside GitHub Actions each
-line is an error annotation.
+line is a warning annotation. It never fails: sleeps are to be avoided, not
+forbidden.
 
 ### `check-stack-paths`
 
@@ -626,7 +627,7 @@ starts with no cache.
 | `env` | none | Environment of the build and the tests, one `NAME=value` per line |
 | `timeout-minutes` | `120` | Longest run of the job |
 | `line-length` | `0` | Fail on an added line of this many characters or more (`check-long-lines`); `0`: no check |
-| `test-timing` | `false` | Fail on a sleep or clock read added to the tests (`check-test-timing`) |
+| `test-timing` | `false` | Warn on a sleep or clock read added to the tests (`check-test-timing`) |
 | `docs-check` | `false` | Run the documentation check of `haskell-dev` after the tests |
 | `tools-ref` | `master` | Branch or commit of jprupp/tools whose scripts the jobs use. To try a branch of this repository, name it twice: in `uses: ...@BRANCH` and here |
 
