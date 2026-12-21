@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Fail if a change adds a sleep or a clock read to a test.
+
+    check-test-timing BASE [PATTERN ...]
+
+The lines that the commit checked out adds to BASE, a commit, in the Haskell
+files of the tests (git pathspecs; by default every .hs file under a directory
+named test, tests, spec or test-suite) must not use a sleep or a clock:
+threadDelay, sleep, registerDelay, getCurrentTime, getMonotonicTime,
+getMonotonicTimeNSec, getPOSIXTime, getSystemTime or diffUTCTime.
+
+The verdict of a test comes from events, not from timers. Where no event can
+be hooked, the test polls with a backoff of tens to hundreds of milliseconds,
+and that lives in one module per package, whose file name ends in Backoff.hs:
+that file is left out. `timeout` is allowed, as a backstop against a hang.
+
+Only added lines count: a package with such lines from before can take the
+check, and lose those lines over time. A line comment and the text of a string
+do not count. A block comment is not recognised, since only the added lines
+are read. Inside GitHub Actions each line is an error annotation on its file.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+DEFAULT_PATTERNS = [
+    ":(glob)**/" + d + "/**/*.hs" for d in ("test", "tests", "spec", "test-suite")
+]
+
+# The names of sleeps and clocks, as whole words
+FORBIDDEN = re.compile(
+    r"\b(threadDelay|sleep|registerDelay|getCurrentTime|getMonotonicTimeNSec"
+    r"|getMonotonicTime|getPOSIXTime|getSystemTime|diffUTCTime)\b"
+)
+
+# A string literal, with its escapes; a character literal such as '"' is
+# taken out first
+CHAR = re.compile(r"'(?:\\.|[^\\'])'")
+STRING = re.compile(r'"(?:\\.|[^\\"])*"')
+# A line comment: "--" and more dashes, not part of an operator such as "-->"
+COMMENT = re.compile(r"(?<![!#$%&*+./<=>?@\\^|~:-])--+(?![!#$%&*+./<=>?@\\^|~:-]).*$")
+
+# The HUNK header of a diff, with the first line of its new side
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        sys.exit(__doc__.strip())
+    base = sys.argv[1]
+    patterns = sys.argv[2:] or DEFAULT_PATTERNS
+    found = [
+        (path, number, name)
+        for path, number, text in added_lines(base, patterns)
+        if not exempt(path)
+        for name in uses(text)
+    ]
+    for path, number, name in found:
+        report(path, number, "%s in a test: wait for an event, or poll with the Backoff module" % name)
+    if found:
+        sys.exit("check-test-timing: %d sleeps or clock reads added to tests" % len(found))
+
+
+def uses(text):
+    """The sleeps and clocks that the code of a line names"""
+    code = STRING.sub('""', CHAR.sub("''", text))
+    code = COMMENT.sub("", code)
+    return sorted(set(FORBIDDEN.findall(code)))
+
+
+def exempt(path):
+    """The shared backoff helper of a package"""
+    return path.endswith("Backoff.hs")
+
+
+def added_lines(base, patterns):
+    """Each line that HEAD adds to the commit base, with its file and its number there"""
+    diff = subprocess.run(
+        ["git", "diff", "--no-color", "--no-ext-diff", "--find-renames", "--unified=0", base, "HEAD", "--", *patterns],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ).stdout
+    # The lines of a file between its "diff --git" line and its first hunk
+    # are its header, where "+++ b/path" names it. Elsewhere such a line is
+    # an added line that starts with "++ ".
+    path, number, header = None, 0, False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path, header = None, True
+        elif header and line.startswith("+++ "):
+            # "+++ /dev/null" for a file that the change removes
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            header = False
+            number = int(HUNK.match(line).group(1))
+        elif not header and line.startswith("+") and path:
+            yield path, number, line[1:]
+            number += 1
+
+
+def report(path, number, message):
+    if os.environ.get("GITHUB_ACTIONS"):
+        print("::error file=%s,line=%d::%s" % (path, number, message))
+    else:
+        print("%s:%d: %s" % (path, number, message))
+
+
+if __name__ == "__main__":
+    main()
