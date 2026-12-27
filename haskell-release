@@ -7,7 +7,9 @@
 #
 # It expects the layout of the packages of jprupp on GitHub: one package at
 # the root of the repository, described by package.yaml (hpack), built with
-# Stack, released from branch master, which is on GitHub as origin, with a
+# Stack (by its own stack.yaml, or in its place in a checkout of the workspace
+# jprupp/haskoin, by the stack.yaml of that), released from branch master,
+# which is on GitHub as origin, with a
 # CHANGELOG.md that has a heading for each version, "## [1.2.3]" or
 # "## 1.2.3", followed by anything.
 #
@@ -300,12 +302,12 @@ elif ! $dry_run && [ -z "${HACKAGE_KEY:-}" ]; then
   fi
 fi
 
-# 2. build and test
-stack build --jobs "$jobs" --test --bench --no-run-benchmarks
+# 2. build and test: the package alone, where the stack.yaml has others too
+stack build "$name" --jobs "$jobs" --test --bench --no-run-benchmarks
 
 # 3. source archive
 dist=$(stack path --dist-dir)
-stack sdist
+stack sdist .
 sdist="$dist/$name-$version.tar.gz"
 [ -f "$sdist" ] || die "no source archive at $sdist"
 
@@ -314,7 +316,7 @@ sdist="$dist/$name-$version.tar.gz"
 # exist, and would pack it again.
 docs_name="$name-$version-docs"
 rm -rf "$dist/doc/html/$docs_name"
-stack haddock --jobs "$jobs" --no-haddock-deps --haddock-for-hackage
+stack haddock "$name" --jobs "$jobs" --no-haddock-deps --haddock-for-hackage
 built="$dist/$docs_name.tar.gz"
 [ -f "$built" ] || die "no documentation archive at $built"
 

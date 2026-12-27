@@ -5,7 +5,10 @@
 #
 #   ci-local [options] SOURCE
 #
-# SOURCE is a git checkout (a path) or a repository URL. Options:
+# SOURCE is a git checkout (a path) or a repository URL. It is tested in its
+# folder repos/NAME of a checkout of the workspace jprupp/haskoin, whose
+# stack.yaml builds it, as the workflow does; one with a stack.yaml of its own
+# is built with that. Options:
 #
 #   --commit REV      commit to test (default: HEAD of SOURCE)
 #   --base REV        commit to compare for the line check (default: REV^)
@@ -21,6 +24,8 @@
 #                     package's own workflow, such as scripts/pod-test (each runs in
 #                     the machine of the os job; --vm for one that needs systemd)
 #   --tools SRC       checkout of jprupp/tools (default: its public URL)
+#   --workspace SRC   checkout of jprupp/haskoin (default: its public URL); what
+#                     counts is what is committed in it
 #   --memory SIZE     memory limit of each container (default 16g)
 #   --vm              run each job in a QEMU/KVM machine from the Ubuntu 26.04
 #                     cloud image instead of a container: Podman is then not
@@ -59,6 +64,7 @@ docs=false
 limit=0
 job=all
 tools=https://github.com/jprupp/tools
+workspace=https://github.com/jprupp/haskoin
 memory=16g
 vm=false
 serial=false
@@ -83,6 +89,7 @@ while [ $# -gt 0 ]; do
     --job) job=$2; shift 2 ;;
     --script) scripts+="$2"$'\n'; shift 2 ;;
     --tools) tools=$2; shift 2 ;;
+    --workspace) workspace=$2; shift 2 ;;
     --memory) memory=$2; shift 2 ;;
     --vm) vm=true; shift ;;
     --serial) serial=true; shift ;;
@@ -112,21 +119,32 @@ if [ "$vm" = false ]; then
   podman build -q -t ci-local-runner -f "$files/Containerfile" "$files" > /dev/null || die "image build failed"
 fi
 
-# Check out SOURCE and the tools for one job, as actions/checkout does:
-# the working tree is kept between runs (its .stack-work is the cache)
-checkout() {
-  local dir=$1
-  if [ ! -d "$dir/src/.git" ]; then
-    mkdir -p "$dir"
-    git clone -q "$source" "$dir/src" || return 1
+# The newest commit of the default branch of a repository, or a given one, in
+# a folder that is kept between runs. Everything but the build caches is
+# dropped, so that a stale file cannot hide a problem.
+update() {
+  local from=$1 to=$2 rev=${3:-}
+  if [ ! -d "$to/.git" ]; then
+    mkdir -p "$to"
+    git clone -q "$from" "$to" || return 1
   fi
-  git -C "$dir/src" fetch -q "$source" '+refs/heads/*:refs/remotes/origin/*' || return 1
-  local rev=${commit:-$(git -C "$dir/src" rev-parse origin/HEAD 2> /dev/null || git -C "$source" rev-parse HEAD)}
-  git -C "$dir/src" checkout -q -f --detach "$rev" || return 1
-  # drop everything but the build caches, so a stale file cannot hide a problem
-  git -C "$dir/src" clean -q -fdx -e .stack-work -e .jprupp-tools
-  rm -rf "$dir/src/.jprupp-tools"
-  git clone -q "$tools" "$dir/src/.jprupp-tools"
+  git -C "$to" fetch -q "$from" HEAD || return 1
+  [ -n "$rev" ] || rev=$(git -C "$to" rev-parse FETCH_HEAD)
+  git -C "$to" fetch -q "$from" '+refs/heads/*:refs/remotes/origin/*' || return 1
+  git -C "$to" checkout -q -f --detach "$rev" || return 1
+  git -C "$to" clean -q -fdx -e .stack-work -e .jprupp-tools
+}
+
+# Check out the workspace, SOURCE in it and the tools for one job, as the
+# steps of the workflow do: the folders are kept between runs (their
+# .stack-work is the cache). Only the build needs the packages next to it.
+checkout() {
+  local j=$1 dir=$2
+  update "$workspace" "$dir" || return 1
+  update "$source" "$dir/repos/$name" "$commit" || return 1
+  rm -rf "$dir/.jprupp-tools"
+  git clone -q "$tools" "$dir/.jprupp-tools" || return 1
+  [ "$j" != os ] || (cd "$dir" && .jprupp-tools/workspace-siblings "$name")
 }
 
 # ---------------------------------------------------------------------------
@@ -244,9 +262,9 @@ run_in_vm() {
   echo "machine: $vm_cpus cpus, $vm_memory, $(vm_ssh 'nproc; free -g | sed -n 2p; uname -r' | tr '\n' ' ')"
   provision_vm || { stop_vm; return 1; }
   # the checkout, with the tools, without the build caches of the container mode
-  vm_ssh 'mkdir -p ~/src ~/steps'
+  vm_ssh 'mkdir -p ~/workspace ~/steps'
   rsync -a --delete --exclude .stack-work -e "ssh ${ssh_opts[*]} -p $vm_port" \
-    "$src/" runner@127.0.0.1:src/
+    "$src/" runner@127.0.0.1:workspace/
   rsync -a -e "ssh ${ssh_opts[*]} -p $vm_port" "$files/steps/job.sh" runner@127.0.0.1:steps/
   # the settings of job.sh, quoted for the remote shell
   {
@@ -254,7 +272,7 @@ run_in_vm() {
       "$apt" "$bench" "$werror" "$docs" "$limit" "$lines_base" "$extra_env" "$scripts"
     printf ' GITHUB_ACTIONS=true CI=true\n'
   } | vm_ssh 'cat > ~/steps/env.sh'
-  vm_ssh 'cd ~/src && . ~/steps/env.sh && ~/steps/job.sh '"$j"
+  vm_ssh "cd ~/workspace/repos/$name && . ~/steps/env.sh && ~/steps/job.sh $j"
   status=$?
   stop_vm
   return $status
@@ -276,20 +294,20 @@ run_job() {
   local j=$1
   local stamp log dir rev status start
   stamp=$(date +%Y%m%d-%H%M%S)
-  dir=$home/work/$name/$j
+  dir=$home/work/$name/$j/workspace
   log=$home/logs/$name-$j-$stamp.log
   start=$(date +%s)
   (
     echo "ci-local: job $j of $source at ${commit:-HEAD}, $(date -Is)"
-    checkout "$dir" || { echo "checkout failed"; exit 1; }
-    rev=$(git -C "$dir/src" rev-parse HEAD)
+    checkout "$j" "$dir" || { echo "checkout failed"; exit 1; }
+    rev=$(git -C "$dir/repos/$name" rev-parse HEAD)
     echo "commit $rev"
     local cache=$home/cache/$name/$j
     [ "$werror" = true ] && cache=$cache-werror
     mkdir -p "$cache/stack" "$cache/containers"
-    local lines_base=${base:-$(git -C "$dir/src" rev-parse "$rev^")}
+    local lines_base=${base:-$(git -C "$dir/repos/$name" rev-parse "$rev^")}
     if [ "$vm" = true ]; then
-      run_in_vm "$j" "$dir/src" "$lines_base"
+      run_in_vm "$j" "$dir" "$lines_base"
       exit $?
     fi
     # Podman inside needs /dev/fuse, /dev/net/tun, SYS_ADMIN and an unmasked /proc;
@@ -300,7 +318,7 @@ run_job() {
       --userns=keep-id:uid=1000,gid=1000 \
       --device /dev/fuse --device /dev/net/tun \
       --cap-add SYS_ADMIN --security-opt label=disable --security-opt unmask=ALL \
-      -v "$dir/src:/work" -w /work \
+      -v "$dir:/work" -w "/work/repos/$name" \
       -v "$files/steps:/steps:ro" \
       -v "$cache/stack:/home/runner/.stack" \
       -v "$cache/containers:/home/runner/.local/share/containers" \

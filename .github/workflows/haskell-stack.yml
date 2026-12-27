@@ -9,6 +9,11 @@ name: Haskell with Stack
 #       with:
 #         apt-packages: libsecp256k1-dev pkg-config
 #
+# The packages have no stack.yaml: the one of jprupp/haskoin, their workspace,
+# builds them all. So the job checks out the workspace, the package in its
+# folder repos/NAME, and the packages next to it (workspace-siblings), and
+# works in that folder. A package that has a stack.yaml is built with its own.
+#
 # It builds and tests the package once with Stack, against the C libraries
 # that Ubuntu packages (--no-nix), as most users build it, with the commands
 # of stack-ci, which ci-local runs too; the tests run in several processes.
@@ -22,7 +27,7 @@ name: Haskell with Stack
 #
 # Two caches, each saved only when it changed: the dependencies (~/.stack:
 # GHC, pantry, the built dependencies), when a build changed them, and the
-# build of the package (.stack-work), by every run that is no pull request.
+# build of the package and of those next to it (.stack-work), by every run that is no pull request.
 # The old caches of the repository are pruned by prune-caches, on one's own
 # computer: this workflow has no permission to delete them.
 #
@@ -69,6 +74,10 @@ on:
         default: false
       tools-ref:
         description: Branch or commit of jprupp/tools whose scripts the jobs use; to try a branch of it, name it here and in the uses of this workflow
+        type: string
+        default: master
+      workspace-ref:
+        description: Branch or commit of jprupp/haskoin whose stack.yaml builds the package; to try a branch of it
         type: string
         default: master
 
@@ -138,24 +147,46 @@ jobs:
     name: Stack with OS libraries
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      HASKELL_DEV_WORKSPACE: ${{ github.workspace }}
+    defaults:
+      run:
+        working-directory: repos/${{ github.event.repository.name }}
     steps:
+      # The workspace, without the packages in it
       - uses: actions/checkout@v7
+        with:
+          repository: jprupp/haskoin
+          ref: ${{ inputs.workspace-ref }}
 
-      # The scripts of jprupp/tools, out of the way of the package
+      - uses: actions/checkout@v7
+        with:
+          path: repos/${{ github.event.repository.name }}
+
+      # The scripts of jprupp/tools, out of the way of the packages
       - uses: actions/checkout@v7
         with:
           repository: jprupp/tools
           ref: ${{ inputs.tools-ref }}
           path: .jprupp-tools
 
+      - name: Put the scripts on the PATH
+        run: echo "$GITHUB_WORKSPACE/.jprupp-tools" >> "$GITHUB_PATH"
+
+      - name: Fetch the packages next to this one
+        working-directory: .
+        env:
+          NAME: ${{ github.event.repository.name }}
+        run: workspace-siblings "$NAME"
+
       - name: Reject local path dependencies
-        run: .jprupp-tools/check-stack-paths
+        run: check-stack-paths
 
       - name: Install system libraries
         if: inputs.apt-packages != ''
         env:
           PACKAGES: ${{ inputs.apt-packages }}
-        run: .jprupp-tools/stack-ci --no-nix apt
+        run: stack-ci --no-nix apt
 
       - name: Set the environment
         if: inputs.env != ''
@@ -189,10 +220,12 @@ jobs:
         run: |
           . /etc/os-release
           echo "OS release $ID-$VERSION_ID"
-          snapshot=$(sed -n -E 's/^(resolver|snapshot):[[:space:]]*//p' stack.yaml | head -n 1 \
+          project=stack.yaml
+          [ -f "$project" ] || project=$GITHUB_WORKSPACE/stack.yaml
+          snapshot=$(sed -n -E 's/^(resolver|snapshot):[[:space:]]*//p' "$project" | head -n 1 \
             | sed -E "s/[[:space:]]*#.*//; s/[[:space:]]+\$//; s/^[\"']//; s/[\"']\$//")
           if [ -z "$snapshot" ]; then
-            echo "stack.yaml names no resolver or snapshot" >&2
+            echo "$project names no resolver or snapshot" >&2
             exit 1
           fi
           snapshot=$(printf '%s' "$snapshot" | tr -c 'A-Za-z0-9._\n-' '_')
@@ -215,12 +248,15 @@ jobs:
           key: ${{ steps.names.outputs.deps-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ steps.names.outputs.deps-prefix }}
 
-      # The build of the package: that of this commit, or else the newest
+      # The build of the package, and of those next to it: that of this
+      # commit, or else the newest
       - name: Restore the build of the package
         id: work
         uses: actions/cache/restore@v6
         with:
-          path: .stack-work
+          path: |
+            .stack-work
+            repos/*/.stack-work
           key: ${{ steps.names.outputs.work-prefix }}${{ github.sha }}
           restore-keys: ${{ steps.names.outputs.work-prefix }}
 
@@ -229,11 +265,11 @@ jobs:
       # cache of another stack.yaml.lock can hold packages built from git at
       # another commit, under the names of the new ones (drop-git-deps)
       - name: Drop packages from git
-        run: .jprupp-tools/drop-git-deps --if-changed stack --no-nix
+        run: drop-git-deps --if-changed stack --no-nix
 
       - name: Fingerprint the dependencies before the build
         id: before
-        run: echo "hash=$(.jprupp-tools/stack-deps-fingerprint)" >> "$GITHUB_OUTPUT"
+        run: echo "hash=$(stack-deps-fingerprint)" >> "$GITHUB_OUTPUT"
 
       # The build of `stack build --test --haddock --no-haddock-deps`, in
       # steps that each show their time (stack-ci, shared with ci-local)
@@ -241,16 +277,16 @@ jobs:
         env:
           BENCH: ${{ inputs.bench }}
           WERROR: ${{ inputs.werror }}
-        run: .jprupp-tools/stack-ci --no-nix dependencies
+        run: stack-ci --no-nix dependencies
 
       # Only after the build has passed, and before the save: the record is in
       # the cache, and a failed build leaves the pins looking changed
       - name: Record the git pins
-        run: .jprupp-tools/drop-git-deps --record
+        run: drop-git-deps --record
 
       - name: Fingerprint the dependencies after the build
         id: after
-        run: echo "hash=$(.jprupp-tools/stack-deps-fingerprint)" >> "$GITHUB_OUTPUT"
+        run: echo "hash=$(stack-deps-fingerprint)" >> "$GITHUB_OUTPUT"
 
       - name: Sizes of the dependency cache
         if: steps.after.outputs.hash != steps.before.outputs.hash
@@ -268,7 +304,7 @@ jobs:
         env:
           BENCH: ${{ inputs.bench }}
           WERROR: ${{ inputs.werror }}
-        run: .jprupp-tools/stack-ci --no-nix package
+        run: stack-ci --no-nix package
 
       # Stack runs hpack before each build, so after the build of the package
       # a .cabal file that package.yaml no longer matches has been rewritten
@@ -291,20 +327,20 @@ jobs:
         env:
           BENCH: ${{ inputs.bench }}
           WERROR: ${{ inputs.werror }}
-        run: .jprupp-tools/stack-ci --no-nix haddock
+        run: stack-ci --no-nix haddock
 
       # The built suite, in several processes as haskell-dev test does
       # (--no-build). The failures are printed at the end.
       - name: Run the tests
         env:
           WERROR: ${{ inputs.werror }}
-        run: .jprupp-tools/stack-ci --no-nix tests
+        run: stack-ci --no-nix tests
 
       # Reads the build of the documentation above and builds nothing
       # --stack: this is the Stack job, whatever builder haskell-dev.toml names
       - name: Check the documentation
         if: inputs.docs-check
-        run: python3 .jprupp-tools/haskell-dev docs --stack --no-build --stack-option=--no-nix
+        run: haskell-dev docs --stack --no-build --stack-option=--no-nix
 
       # Not on a pull request (its cache would be seen by it alone), and not
       # when the cache of this very commit was restored. Saved when a later
@@ -313,7 +349,7 @@ jobs:
         if: >-
           !cancelled() && github.event_name != 'pull_request'
           && steps.work.outputs.cache-hit != 'true' && steps.package.outcome == 'success'
-        run: .jprupp-tools/stack-ci --no-nix prune-work
+        run: stack-ci --no-nix prune-work
 
       - name: Save the build of the package
         if: >-
@@ -321,5 +357,7 @@ jobs:
           && steps.work.outputs.cache-hit != 'true' && steps.package.outcome == 'success'
         uses: actions/cache/save@v6
         with:
-          path: .stack-work
+          path: |
+            .stack-work
+            repos/*/.stack-work
           key: ${{ steps.names.outputs.work-prefix }}${{ github.sha }}

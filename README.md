@@ -25,6 +25,7 @@ What each script needs on the machine:
 | `haskell-format` | bash | `ormolu`, `hpack` |
 | `check-long-lines`, `check-test-timing` | Python | `git` |
 | `check-stack-paths`, `drop-git-deps`, `stack-ci` | bash | `stack` |
+| `workspace-siblings` | bash | `git` |
 | `stack-deps-fingerprint` | bash | `find`, `sha256sum` |
 | `prune-caches` | Python 3, standard library only | `gh`, logged in |
 | `ci-local` | bash, Python | `podman` (or `qemu` and `genisoimage` with `--vm`), `rsync`, `flock` |
@@ -35,6 +36,14 @@ One package at the root of its repository, described by `package.yaml`
 (hpack) and released with [Stack](https://haskellstack.org) from the branch
 `master`, which is on GitHub as `origin`. Its `CHANGELOG.md` has a heading for
 each version, `## [1.2.3]` or `## 1.2.3`, followed by anything.
+
+The build files are not in the package. The packages of Haskoin are built
+together, by the one `stack.yaml` and the one Nix flake of their workspace,
+[jprupp/haskoin](https://github.com/jprupp/haskoin), which has each of them as a
+submodule in `repos/`. Work on a package in its folder there: Stack finds the
+`stack.yaml` above it, and these scripts name the package to Stack, so that it
+does not build them all. A package with a `stack.yaml` or a flake of its own is
+built with that.
 
 `haskell-dev` expects more: the library in `src`, the programs in `app`, and
 the tests in one [hspec](https://hspec.github.io/) suite named `spec`.
@@ -112,23 +121,25 @@ tests and the documentation check are the same. Any value of `builder` other
 than `stack`, `nix` or `cabal` is an error.
 
 **With Nix.** With `builder = "nix"`, or `--nix`, the Cabal commands run in the
-development shell of the package's flake (`nix develop --command cabal ...`),
-in the folders `dist-haskell-dev-nix` (`-nix-release`, `-nix-docs`). Stack is
+development shell of the package (`nix develop --command cabal ...`), in the
+folders `dist-haskell-dev-nix` (`-nix-release`, `-nix-docs`). Stack is
 not used; `--stack` takes it back for one command. Cabal compiles only the
-modules that changed. The flake must have `devShells.<system>.default`: GHC with
-the dependencies of the package and of its tests from the flake's own package
-set (`shellFor`), `cabal-install` and `hpack`, and a `CABAL_CONFIG` whose one
-repository is a folder of the Nix store with the sources of the
-`build-tool-depends` tools (hspec-discover), which Cabal builds itself;
-murmur3's flake has the smallest example. Every dependency comes from the shell
-and the flake's binary caches, never from Hackage. If the flake has no such
-shell, `haskell-dev` says what to add and stops. Before a build it writes the
-`.cabal` file from `package.yaml` with the shell's hpack, as Stack would (git keeps the
-`.cabal` file, see below), and it
-stops on a source file that git does not know, since Nix sees only what git
-tracks (`git add -N FILE` is enough). `nix build` of the flake stays the build
-of the whole package, with its tests, in Nix's sandbox: a check before a
-release, not for every push.
+modules that changed. The flake is the package's own, or else that of the
+workspace that has the package as a submodule; `HASKELL_DEV_WORKSPACE` names
+the folder of another workspace, for a checkout of the package outside it. The
+flake must have `devShells.<system>.default`, and that of a workspace
+`devShells.<system>.NAME` for each package: GHC with the dependencies of the
+package and of its tests from the flake's own package set (`shellFor`),
+`cabal-install` and `hpack`, and a `CABAL_CONFIG` whose one repository is a
+folder of the Nix store with the sources of the `build-tool-depends` tools
+(hspec-discover), which Cabal builds itself. Every dependency comes from the
+shell and the flake's binary caches, never from Hackage. If the flake has no
+such shell, `haskell-dev` says what to add and stops. Before a build it writes
+the `.cabal` file from `package.yaml` with the shell's hpack, as Stack would
+(git keeps the `.cabal` file, see below), and it stops on a source file that git
+does not know, since Nix sees only what git tracks (`git add -N FILE` is
+enough). `nix build` of the flake stays the build of the whole package, with its
+tests, in Nix's sandbox: a check before a release, not for every push.
 
 **The documentation check.** Haddock prints hundreds of warnings about the
 names of the dependencies, whose documentation is not built here, and a warning
@@ -460,12 +471,29 @@ build as current and skip it. It also writes what Stack and Haddock print to
 the pages of the package, which Haddock never removes: the documentation check
 reads them (`haskell-dev docs --no-build`), so a job builds the documentation
 once. `prune-work` is the step before the work folder is saved: it deletes the
-install folders of other builds from `.stack-work/install` and prints the sizes
+install folders of other builds from the `.stack-work/install` next to the
+`stack.yaml` and prints the sizes
 of what stays. `tests` is `haskell-dev test --no-build`: the
 built suite in several processes (8, or the package's `test-jobs`, never more
 than the processors), with the failures printed at the end. A package whose
 suite is not an hspec suite named `spec` runs it in one process instead, as
 `stack build --test` does.
+
+### `workspace-siblings`
+
+Fetches the packages that a package is built with, for a job that has checked
+out the workspace and, in `repos/NAME`, the package:
+
+```sh
+workspace-siblings haskoin-store   # from the root of the workspace
+```
+
+They are the other packages on the list of the workspace's `stack.yaml`, each
+at the newest commit of its default branch and not at the commit that the
+workspace has. A change across packages is merged from the leaves up, so each
+package is tested with what was merged before it; the workspace moves last, and
+its own CI builds the commits that it has. A package with a `stack.yaml` of its
+own gets nothing.
 
 ### `ci-local`
 
@@ -480,10 +508,12 @@ ci-local --apt "libsecp256k1-dev pkg-config" --bench --docs \
 
 The options repeat the workflow's inputs (`--apt`, `--bench`, `--werror`, `--docs`,
 `--line-length`, `--env`); `--job os` or `lines` runs one job, and `--commit`
-tests a commit other than `HEAD`. `ci-local --help` lists them all. A package's
+tests a commit other than `HEAD`. The package is built in a checkout of the
+workspace, as the workflow does; `--workspace` names another than the public
+one, to try a change of its `stack.yaml`. `ci-local --help` lists them all. A package's
 own workflow may call scripts of the package next to the shared one; `--job
 script` runs them in the same place, one step for each `--script`, from the
-root of the checkout, so that the logic stays in the package and is written
+root of the package, so that the logic stays in the package and is written
 once:
 
 ```sh
@@ -528,40 +558,6 @@ implementation by processor features runs only the paths this processor has; and
 a GitHub runner has more preinstalled than the workflow names, which the image
 and the machine approximate with a list of packages.
 
-## Nix flakes
-
-The flake of this repository gives `lib.haskellFlake`, which makes the flake
-of one Haskell package from nixpkgs' own Haskell set: the package (its build
-runs its tests), `checks.default`, and the development shell that
-`haskell-dev --nix` builds in. That shell holds GHC with the dependencies of
-the package, cabal-install and hpack, and a Cabal configuration that names no
-Hackage. A package's whole flake:
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    tools.url = "github:jprupp/tools";
-  };
-  outputs = { self, nixpkgs, tools }: tools.lib.haskellFlake {
-    inherit nixpkgs;
-    name = "nqe";
-    root = ./.;
-    library = [ ./src ];
-    tests = [ ./test ];
-  };
-}
-```
-
-`perSystem = pkgs: { ... }` gives what sets a package apart: `cabalArgs`
-(a C library that cabal2nix cannot name), `overlay` (Haskell packages that
-nixpkgs lacks), `cabalTools` (the tools of build-tool-depends, such as
-hspec-discover), `shellTools`, `shellLibraries` (C libraries), `testEnv` (variables for the tests, in the
-check phase and the shell), `checkEnv` (in the check phase only) and more
-`packages`. The comment at the top of
-[`nix/haskell-flake.nix`](nix/haskell-flake.nix) lists them all. `nixConfig`
-(the binary cache) stays in each flake: Nix reads it from no other place.
-
 ## Shared CI workflow
 
 `.github/workflows/haskell-stack.yml` is the CI of every package. A package
@@ -583,6 +579,11 @@ jobs:
       apt-packages: libsecp256k1-dev pkg-config
 ```
 
+It checks out the workspace, jprupp/haskoin, puts the package in its folder
+`repos/NAME`, fetches the packages next to it (`workspace-siblings`) and works in
+that folder, so that the one `stack.yaml` builds the package. A package that has a
+`stack.yaml` is built with its own.
+
 It builds and tests the package once with Stack, against the C libraries that
 Ubuntu packages, with `--no-nix`. It is the only test run of this workflow: what
 is heavier, or repeats it in another setting (a build with Nix, an install of
@@ -600,7 +601,8 @@ test suite in several processes (`stack-ci`, as `haskell-dev test` does).
   dependencies, only when that build changed what the cache holds
   (`stack-deps-fingerprint`), by a pull request too. A later failure of the job
   does not lose it. The size of each folder is printed before the save.
-- The build of the package, `.stack-work` (with the Haddock output and the
+- The build of the package and of those next to it, their `.stack-work` and that of the
+  workspace (with the Haddock output and the
   times of the last test run): `stack-work-plain-OS-SNAPSHOT-COMMIT`, or
   `stack-work-werror-...` with `werror`. The one of the commit, or else the
   newest, is restored; one is saved at the end of every run that is not a pull
@@ -629,6 +631,7 @@ starts with no cache.
 | `test-timing` | `false` | Warn on a sleep or clock read added to the tests (`check-test-timing`) |
 | `docs-check` | `false` | Run the documentation check of `haskell-dev` after the tests |
 | `tools-ref` | `master` | Branch or commit of jprupp/tools whose scripts the jobs use. To try a branch of this repository, name it twice: in `uses: ...@BRANCH` and here |
+| `workspace-ref` | `master` | Branch or commit of jprupp/haskoin whose `stack.yaml` builds the package |
 
 `werror` is for a package that builds without warnings: it passes
 `--ghc-options=-Werror` to the builds of `stack-ci`, to the package's own

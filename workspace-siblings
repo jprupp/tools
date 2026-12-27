@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Fetch the packages that a package of the workspace jprupp/haskoin is built
+# with, for CI.
+#
+#   workspace-siblings NAME
+#
+# Run from the root of a checkout of the workspace, whose one stack.yaml lists
+# every package as a folder of repos/, with the package to build already in
+# repos/NAME. Stack reads the folder of every package on the list, so each of
+# the others must be there.
+#
+# The others come at the newest commit of their default branch, and not at
+# the commit that the workspace has: a change across packages is merged from
+# the leaves up, and each is then tested with what was merged before it. The
+# workspace, whose own CI builds the commits that it has, follows last.
+#
+# A package with a stack.yaml of its own needs nothing of the workspace, and
+# gets nothing.
+set -euo pipefail
+
+[ $# -eq 1 ] || { echo "usage: workspace-siblings NAME" >&2; exit 2; }
+name=$1
+
+[ -d "repos/$name" ] || { echo "workspace-siblings: no package in repos/$name" >&2; exit 1; }
+if [ -f "repos/$name/stack.yaml" ]; then
+  echo "workspace-siblings: $name has a stack.yaml of its own"
+  exit 0
+fi
+
+# the list items of the form "- repos/NAME"
+entry='^[[:space:]]*-[[:space:]]*(repos/[A-Za-z0-9_-]+)[[:space:]]*(#.*)?$'
+mapfile -t packages < <(sed -n -E "s|$entry|\1|p" stack.yaml)
+siblings=()
+listed=false
+for package in "${packages[@]}"; do
+  if [ "$package" = "repos/$name" ]; then
+    listed=true
+  else
+    siblings+=("$package")
+  fi
+done
+[ "$listed" = true ] || { echo "workspace-siblings: the stack.yaml of the workspace has no repos/$name" >&2; exit 1; }
+[ ${#siblings[@]} -gt 0 ] || exit 0
+
+# --force: over what hpack wrote in them in an earlier run, where the folders are kept
+git submodule update --init --remote --force --depth 1 --jobs 8 -- "${siblings[@]}"
+for sibling in "${siblings[@]}"; do
+  echo "$sibling $(git -C "$sibling" rev-parse HEAD)"
+done

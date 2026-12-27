@@ -22,6 +22,16 @@ jprupp on GitHub: one package at the root of the repository, with the
 library in src, the programs in app, and the tests in one
 hspec suite named spec.
 
+The build files, stack.yaml and flake.nix, are those of the package, or, when
+it has none, those of its workspace: a repository that holds packages as
+submodules in repos/NAME, with one stack.yaml and one flake.nix for all of them,
+as jprupp/haskoin. The package is then built against the other packages as they
+are in repos/, uncommitted changes included. The workspace is the repository of
+which the package is a submodule, or the folder that HASKELL_DEV_WORKSPACE
+names. That variable is for a git worktree of a package, outside the workspace:
+its shell then comes from the workspace. It works with the builder nix only,
+as Stack builds the packages of the folder of its stack.yaml.
+
 It builds with one of three builders, the `builder` of haskell-dev.toml (Stack
 without one), or --nix, --stack or --cabal for one run:
 
@@ -33,7 +43,8 @@ nix     the commands of cabal below, run in the development shell of the
         shell's GHC has every dependency, from the package set of the
         flake and its binary caches, and it compiles only the modules that
         changed. The flake needs devShells.<system>.default, with
-        cabal-install and hpack beside GHC, and a CABAL_CONFIG that names
+        cabal-install and hpack beside GHC (the flake of a workspace has
+        one shell for each package, by its name), and a CABAL_CONFIG that names
         no Hackage, so that Cabal downloads nothing. hpack writes the
         .cabal file from package.yaml first, as Stack would (git keeps the
         .cabal file; hpack keeps it in step with package.yaml). Nix sees only
@@ -230,10 +241,7 @@ def main():
     os.chdir(repository_root())
     settings = read_settings()
     builder = builder_of(args.builder, settings.builder)
-    if not glob.glob(PROJECT_FILES[builder]) and not (builder == "cabal" and glob.glob("*.cabal")):
-        sys.exit(
-            "haskell-dev: no %s at the root of the repository, for the builder %s" % (PROJECT_FILES[builder], builder)
-        )
+    check_project_file(builder)
     if builder == "nix":
         sys.exit(main_nix(args, settings))
     if builder == "cabal":
@@ -266,9 +274,65 @@ def run_tests(args, settings, spec, times_file):
     return test(spec, settings.slow_specs, args.names, jobs, seed, times_file)
 
 
-# The file at the root of the repository that each builder needs
+# The file that each builder needs, at the root of the repository or, for Stack and Nix, of its workspace
 # (Cabal takes package.yaml too: the .cabal file is written from it, and git keeps it)
 PROJECT_FILES = {"stack": "stack.yaml", "nix": "flake.nix", "cabal": "package.yaml"}
+
+
+# The variable that names the workspace of a package that is no submodule of it, as a worktree
+WORKSPACE_VARIABLE = "HASKELL_DEV_WORKSPACE"
+
+
+def workspace():
+    """The folder of the workspace that has the build files of the package of the current directory: the one
+    that WORKSPACE_VARIABLE names, or else the repository of which this one is a submodule; None without one"""
+    named = os.environ.get(WORKSPACE_VARIABLE)
+    if named:
+        return os.path.realpath(named)
+    command = ["git", "rev-parse", "--show-superproject-working-tree"]
+    return subprocess.run(command, capture_output=True, text=True).stdout.strip() or None
+
+
+def check_project_file(builder):
+    """Stop when neither the package nor its workspace has the file that the builder needs"""
+    needed = PROJECT_FILES[builder]
+    if os.path.exists(needed) or (builder == "cabal" and glob.glob("*.cabal")):
+        if builder == "stack" and not package_name():
+            sys.exit("haskell-dev: no package at the root of the repository: run it in the folder of one")
+        return
+    space = workspace() if builder != "cabal" else None
+    if not space or not os.path.exists(os.path.join(space, needed)):
+        sys.exit(
+            "haskell-dev: no %s at the root of the repository%s, for the builder %s"
+            % (needed, "" if builder == "cabal" else " or of its workspace", builder)
+        )
+    if not package_name():
+        sys.exit("haskell-dev: no package.yaml with a name, and no .cabal file, at the root of the repository")
+    if builder == "stack" and not os.path.realpath(".").startswith(space + os.sep):
+        sys.exit(
+            "haskell-dev: Stack builds the packages in the folder of its stack.yaml, %s, and this one is outside. "
+            "Build it with --nix" % space
+        )
+
+
+def package_name():
+    """The name of the package of the current directory, or None"""
+    try:
+        with open("package.yaml") as package:
+            named = re.search(r"""^name:\s*["']?([\w-]+)""", package.read(), re.MULTILINE)
+    except FileNotFoundError:
+        named = None
+    if named:
+        return named.group(1)
+    files = glob.glob("*.cabal")
+    return os.path.splitext(files[0])[0] if files else None
+
+
+def stack_target():
+    """The target of the commands of Stack: nothing for a package with a stack.yaml of its own, whose target
+    is that package, and the name of the package in a workspace, where Stack would build every package.
+    Stack finds the stack.yaml of the workspace by itself, in the folders above."""
+    return [] if os.path.exists("stack.yaml") else [package_name()]
 
 
 def builder_of(asked, setting):
@@ -442,14 +506,15 @@ def build(options=(), werror=False):
     """Build the package and its tests with the development flags, and give the exit code of stack.
     `options` go to stack before the command, as --nix. With `werror`, warnings are errors."""
     flags = FAST_BUILD + (WERROR_BUILD if werror else [])
-    return subprocess.call(["stack"] + list(options) + ["build"] + flags + ["--test", "--no-run-tests"])
+    command = ["stack"] + list(options) + ["build"] + stack_target() + flags
+    return subprocess.call(command + ["--test", "--no-run-tests"])
 
 
 def build_release(options=(), werror=False):
     """Build the package and its tests as `stack test` does, in a work folder apart, and give the exit code of stack.
     With `werror`, warnings are errors."""
-    command = ["stack"] + list(options) + ["--work-dir", RELEASE_WORK_DIR, "build", "--test", "--no-run-tests"]
-    return subprocess.call(command + (WERROR_BUILD if werror else []))
+    command = ["stack"] + list(options) + ["--work-dir", RELEASE_WORK_DIR, "build"] + stack_target()
+    return subprocess.call(command + ["--test", "--no-run-tests"] + (WERROR_BUILD if werror else []))
 
 
 # docs
@@ -463,7 +528,7 @@ def docs(settings):
     the check.
     """
     stack = subprocess.Popen(
-        ["stack", "--work-dir", DOCS_WORK_DIR, "haddock", "--no-haddock-deps", "--force-dirty"],
+        ["stack", "--work-dir", DOCS_WORK_DIR, "haddock"] + stack_target() + ["--no-haddock-deps", "--force-dirty"],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -741,7 +806,7 @@ def dependency_modules(own, work_dir=DOCS_WORK_DIR, options=()):
     several lines.
     """
     stack = ["stack"] + list(options) + ["--work-dir", work_dir]
-    listed = subprocess.check_output(stack + ["ls", "dependencies"], text=True)
+    listed = subprocess.check_output(stack + ["ls", "dependencies"] + stack_target(), text=True)
     dependencies = {line.split()[0] for line in listed.splitlines() if line.strip()}
     fields = subprocess.check_output(
         stack + ["exec", "--", "ghc-pkg", "field", "*", "name,exposed-modules"], text=True
@@ -1075,16 +1140,31 @@ def main_nix(args, settings):
             "haskell-dev: Nix builds only the files that git knows, and these are new to it:\n  %s\n"
             "Add them first; git add -N is enough." % "\n  ".join(unknown)
         )
-    if not flake_has_dev_shell():
+    flake, shell = flake_shell()
+    if not flake_has_dev_shell(flake, shell):
         sys.exit(
-            "haskell-dev: the flake has no development shell for this system. Add devShells.<system>.default: "
+            "haskell-dev: the flake has no development shell for this system. Add devShells.<system>." + shell + ": "
             "GHC with the dependencies of the package from the flake's package set (shellFor), cabal-install, "
-            "hpack, and a CABAL_CONFIG without Hackage (the flake of murmur3 has one)"
+            "hpack, and a CABAL_CONFIG without Hackage (the flake of jprupp/haskoin has them)"
         )
-    hpack = generate_cabal_file(NIX_CABAL)
+    how = NIX_CABAL._replace(run=("nix", "develop", "%s#%s" % (flake, shell), "--command"))
+    hpack = generate_cabal_file(how)
     if hpack != 0:
         return hpack
-    return main_cabal(args, settings, NIX_CABAL)
+    return main_cabal(args, settings, how)
+
+
+def flake_shell():
+    """The flake that has the development shell of the package, and the name of the shell in it.
+
+    A flake is named as a git repository (git+file): its tracked files only. A
+    bare path would make Nix copy the whole folder into its store, ignored build folders and all, which can
+    hold tens of gigabytes (.stack-work) and took six minutes on each run.
+
+    A workspace is named with submodules=1: the packages are its submodules, taken as they are in their folders."""
+    if os.path.exists("flake.nix"):
+        return "git+file://" + os.getcwd(), "default"
+    return "git+file://%s?submodules=1" % workspace(), package_name()
 
 
 def files_git_lacks():
@@ -1101,20 +1181,13 @@ def files_git_lacks():
     return [path for path in listed.stdout.splitlines() if path]
 
 
-def flake_has_dev_shell():
-    """Whether the flake has devShells.<system>.default for the system of this machine. Without one, `nix
-    develop` would give the build environment of the package, which has no Cabal.
-
-    The flake is named as a git repository (git+file), as `nix develop` names it: its tracked files only. A
-    bare path would make Nix copy the whole folder into its store, ignored build folders and all, which can
-    hold tens of gigabytes (.stack-work) and took six minutes on each run."""
-    expression = "flake: (flake.devShells.${builtins.currentSystem} or {}) ? default"
-    flake = "builtins.getFlake %s" % json.dumps("git+file://" + os.getcwd())
-    found = subprocess.run(
-        ["nix", "eval", "--impure", "--json", "--expr", flake, "--apply", expression],
-        capture_output=True,
-        text=True,
-    )
+def flake_has_dev_shell(flake, shell):
+    """Whether the flake has this development shell for the system of this machine. Without one, `nix
+    develop` would give the build environment of the package, which has no Cabal."""
+    expression = "flake: (flake.devShells.${builtins.currentSystem} or {}) ? %s" % json.dumps(shell)
+    expression = "%s (builtins.getFlake %s)" % ("(%s)" % expression, json.dumps(flake))
+    command = ["nix", "eval", "--impure", "--json", "--expr", expression]
+    found = subprocess.run(command, capture_output=True, text=True)
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
@@ -1148,7 +1221,7 @@ PLAIN_CABAL = CabalRun((), "dist-haskell-dev", "dist-haskell-dev-release", "dist
 # the Nix store with the sources of the tools of build-tool-depends, as hspec-discover, which Cabal builds.
 # (--offline would refuse even that folder.)
 NIX_CABAL = CabalRun(
-    ("nix", "develop", "--command"),
+    ("nix", "develop", "--command"),  # flake_shell adds which flake and which shell
     "dist-haskell-dev-nix",
     "dist-haskell-dev-nix-release",
     "dist-haskell-dev-nix-docs",
@@ -1204,11 +1277,22 @@ def docs_cabal(settings, how=PLAIN_CABAL):
     code = cabal.wait()
     if code != 0:
         return code
-    found = glob.glob(os.path.join(how.docs_folder, "build", "*", "ghc-*", "*", "doc", "html"))
-    if not found:
+    dist = docs_dist(how.docs_folder)
+    if dist is None:
         sys.exit("haskell-dev: cabal haddock left no pages in %s" % how.docs_folder)
-    dist = os.path.dirname(os.path.dirname(found[0]))
     return check_docs(printed, settings.generated_modules, dist, lambda own: cabal_dependency_modules(own, how))
+
+
+def docs_dist(folder):
+    """The folder of the package in the documentation build `folder`, which has its pages in doc/html, or None.
+
+    The plan of the build names it. The build folder may also hold the pages of an older version of the
+    package or of another compiler, which are not the ones to check.
+    """
+    with open(os.path.join(folder, "cache", "plan.json")) as plan:
+        units = json.load(plan)["install-plan"]
+    folders = [unit["dist-dir"] for unit in units if unit.get("style") == "local" and "dist-dir" in unit]
+    return next((dist for dist in folders if os.path.isdir(os.path.join(dist, "doc", "html"))), None)
 
 
 def cabal_dependency_modules(own, how=PLAIN_CABAL):

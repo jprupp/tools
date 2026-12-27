@@ -6,6 +6,7 @@ Run them from the root of the repository: python3 -m unittest discover -s tests
 
 import importlib.machinery
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
@@ -400,6 +401,23 @@ class DocsWithoutBuilding(unittest.TestCase):
         self.assertEqual(calls[0], ["stack", "--no-nix", "--work-dir", ".stack-work", "path", "--dist-dir"])
         for call in calls[1:]:
             self.assertEqual(call[:4], ["stack", "--no-nix", "--work-dir", ".stack-work"])
+
+
+class ThePagesOfTheDocumentation(unittest.TestCase):
+    def test_the_pages_of_an_older_version_are_not_taken(self):
+        with tempfile.TemporaryDirectory() as folder:
+            older, newer = (os.path.join(folder, "build", "nqe-" + version) for version in ("0.6", "0.7"))
+            for dist in (older, newer):
+                os.makedirs(os.path.join(dist, "doc", "html"))
+            os.makedirs(os.path.join(folder, "cache"))
+            units = [
+                {"pkg-name": "base", "type": "pre-existing"},
+                {"pkg-name": "nqe", "style": "local", "dist-dir": os.path.join(newer, "t", "spec")},
+                {"pkg-name": "nqe", "style": "local", "dist-dir": newer},
+            ]
+            with open(os.path.join(folder, "cache", "plan.json"), "w") as plan:
+                json.dump({"install-plan": units}, plan)
+            self.assertEqual(dev.docs_dist(folder), newer)
 
 
 class TheColoursOfHspec(unittest.TestCase):

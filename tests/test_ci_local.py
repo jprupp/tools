@@ -1,5 +1,5 @@
 """Tests of the job "script" of ci-local's steps (ci-local.d/steps/job.sh): the commands of SCRIPTS run as steps,
-from the root of the checkout, with the seconds of each, and the job stops at the first that fails.
+from the folder of the package, with the seconds of each, and the job stops at the first that fails.
 
 Run them from the root of the repository: python3 -m unittest discover -s tests
 """
@@ -11,6 +11,13 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOB = os.path.join(HERE, "..", "ci-local.d", "steps", "job.sh")
+
+
+def package_folder(workspace):
+    """The folder of a package in a workspace, made"""
+    folder = os.path.join(workspace, "repos", "pkg")
+    os.makedirs(folder, exist_ok=True)
+    return folder
 
 
 def run_os_job(docs, cwd):
@@ -34,14 +41,14 @@ def run_os_job(docs, cwd):
     home = os.path.join(cwd, "home")
     os.makedirs(home)
     env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], HOME=home, PACKAGES="", DOCS=docs)
-    done = subprocess.run(["bash", JOB, "os"], cwd=cwd, env=env, capture_output=True, text=True)
+    done = subprocess.run(["bash", JOB, "os"], cwd=package_folder(cwd), env=env, capture_output=True, text=True)
     with open(os.path.join(cwd, "calls")) as f:
         return done, f.read().splitlines()
 
 
 def run_job(scripts, cwd):
     env = dict(os.environ, SCRIPTS=scripts)
-    return subprocess.run(["bash", JOB, "script"], cwd=cwd, env=env, capture_output=True, text=True)
+    return subprocess.run(["bash", JOB, "script"], cwd=package_folder(cwd), env=env, capture_output=True, text=True)
 
 
 class OsJob(unittest.TestCase):
@@ -78,9 +85,9 @@ class ScriptJob(unittest.TestCase):
             self.assertIn("Run echo one > first", done.stdout)
             self.assertIn("Run echo two > second", done.stdout)
             self.assertRegex(done.stdout, r"seconds per step: Run echo one > first \d+, Run echo two > second \d+")
-            with open(os.path.join(checkout, "first")) as f:
+            with open(os.path.join(package_folder(checkout), "first")) as f:
                 self.assertEqual(f.read(), "one\n")
-            with open(os.path.join(checkout, "second")) as f:
+            with open(os.path.join(package_folder(checkout), "second")) as f:
                 self.assertEqual(f.read(), "two\n")
 
     def test_the_job_stops_at_the_first_command_that_fails(self):
@@ -88,7 +95,7 @@ class ScriptJob(unittest.TestCase):
             done = run_job("false\ntouch after\n", checkout)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("seconds per step: Run false", done.stdout)
-            self.assertFalse(os.path.exists(os.path.join(checkout, "after")))
+            self.assertFalse(os.path.exists(os.path.join(package_folder(checkout), "after")))
 
 
 if __name__ == "__main__":
@@ -98,8 +105,14 @@ if __name__ == "__main__":
 STACK_CI = os.path.join(HERE, "..", "stack-ci")
 
 
-def run_stack_ci(step, werror, cwd, log, extra=None):
-    """Run a step of stack-ci with a stack that only records its arguments, one call to a line"""
+def run_stack_ci(step, werror, cwd, log, extra=None, own_stack_yaml=True):
+    """Run a step of stack-ci with a stack that only records its arguments, one call to a line, in a package that has
+    a stack.yaml of its own or is one of a workspace"""
+    if own_stack_yaml:
+        open(os.path.join(cwd, "stack.yaml"), "w").close()
+    else:
+        with open(os.path.join(cwd, "package.yaml"), "w") as f:
+            f.write("name: haskoin-core # the package\nversion: 1.0.0\n")
     fake = os.path.join(cwd, "stack")
     with open(fake, "w") as f:
         f.write(
@@ -157,6 +170,84 @@ class TheOneDocumentationBuild(unittest.TestCase):
                     "--no-haddock-deps --force-dirty"
                 ],
             )
+
+
+class APackageOfAWorkspace(unittest.TestCase):
+    def test_every_build_names_the_package(self):
+        for step in ("dependencies", "package", "haddock", "tests"):
+            with tempfile.TemporaryDirectory() as checkout:
+                log = os.path.join(checkout, "calls")
+                done = run_stack_ci(step, None, checkout, log, own_stack_yaml=False)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                with open(log) as f:
+                    builds = [line for line in f.read().splitlines() if " build " in line]
+                self.assertTrue(builds, step)
+                for line in builds:
+                    self.assertTrue(line.startswith("--no-nix build haskoin-core "), line)
+
+
+def git(cwd, *args):
+    """Run git, with an author, and with submodules by path allowed"""
+    settings = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always"]
+    done = subprocess.run(["git", *settings, *args], cwd=cwd, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise AssertionError(done.stderr)
+    return done.stdout.strip()
+
+
+class WorkspaceSiblings(unittest.TestCase):
+    SCRIPT = os.path.join(HERE, "..", "workspace-siblings")
+
+    def workspace(self, top, own_stack_yaml=False):
+        """A clone of a workspace of the packages one, two and other (not in its stack.yaml), with one checked out,
+        and the newest commit of two, which the workspace does not have yet"""
+        origin = os.path.join(top, "origin")
+        os.makedirs(origin)
+        git(origin, "init", "-q", "-b", "master")
+        for name in ("one", "two", "other"):
+            repository = os.path.join(top, name)
+            os.makedirs(repository)
+            git(repository, "init", "-q", "-b", "master")
+            git(repository, "commit", "-q", "--allow-empty", "-m", "first")
+            git(origin, "submodule", "add", "-q", repository, "repos/" + name)
+        with open(os.path.join(origin, "stack.yaml"), "w") as f:
+            f.write("snapshot: x\npackages:\n  - repos/one\n  - repos/two # after one\n")
+        git(origin, "add", ".")
+        git(origin, "commit", "-q", "-m", "workspace")
+        git(os.path.join(top, "two"), "commit", "-q", "--allow-empty", "-m", "second")
+        clone = os.path.join(top, "clone")
+        git(top, "clone", "-q", origin, clone)
+        git(top, "clone", "-q", os.path.join(top, "one"), os.path.join(clone, "repos", "one"))
+        if own_stack_yaml:
+            open(os.path.join(clone, "repos", "one", "stack.yaml"), "w").close()
+        return clone, git(os.path.join(top, "two"), "rev-parse", "HEAD")
+
+    def run_script(self, clone, name):
+        env = dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="protocol.file.allow")
+        env["GIT_CONFIG_VALUE_0"] = "always"
+        return subprocess.run(["bash", self.SCRIPT, name], cwd=clone, env=env, capture_output=True, text=True)
+
+    def test_the_others_of_the_stack_yaml_come_at_their_newest_commit(self):
+        with tempfile.TemporaryDirectory() as top:
+            clone, newest = self.workspace(top)
+            for _ in range(2):  # the second run finds the folders there
+                done = self.run_script(clone, "one")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(git(os.path.join(clone, "repos", "two"), "rev-parse", "HEAD"), newest)
+            self.assertEqual(os.listdir(os.path.join(clone, "repos", "other")), [])
+
+    def test_nothing_comes_for_a_package_with_a_stack_yaml(self):
+        with tempfile.TemporaryDirectory() as top:
+            clone, _ = self.workspace(top, own_stack_yaml=True)
+            self.assertEqual(self.run_script(clone, "one").returncode, 0)
+            self.assertEqual(os.listdir(os.path.join(clone, "repos", "two")), [])
+
+    def test_a_package_that_the_workspace_does_not_build_is_an_error(self):
+        with tempfile.TemporaryDirectory() as top:
+            clone, _ = self.workspace(top)
+            done = self.run_script(clone, "other")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("has no repos/other", done.stderr)
 
 
 class PruningTheWorkFolder(unittest.TestCase):

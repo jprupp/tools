@@ -5,7 +5,9 @@
 #
 #   stack-ci --nix|--no-nix STEP
 #
-# Run from the root of the package. Steps, in the order of a job:
+# Run from the root of the package. A package without a stack.yaml is one of a
+# workspace, whose stack.yaml Stack finds in a folder above: every step then
+# names the package, or Stack would build them all. Steps, in the order of a job:
 #
 #   apt           install the Ubuntu packages of $PACKAGES (words)
 #   dependencies  build the dependencies of the package, its tests and, with
@@ -23,7 +25,8 @@
 #                 pages of an earlier build and that file are deleted first,
 #                 as Haddock never removes the page of a module that is gone.
 #   prune-work    before the work folder is saved to a cache: delete the
-#                 install folders of other builds from .stack-work/install,
+#                 install folders of other builds from the .stack-work/install
+#                 of the stack.yaml,
 #                 and print the sizes of what stays
 #   tests         run the built test suite in several processes, as
 #                 `haskell-dev test --no-build` does; a package
@@ -53,6 +56,14 @@ components=(--test)
 werror=()
 [ "${WERROR:-false}" = true ] && werror=(--ghc-options=-Werror)
 
+# the package of a workspace; a package with its own stack.yaml is all that Stack builds there
+target=()
+if [ ! -f stack.yaml ]; then
+  name=$(sed -n -E 's/^name:[[:space:]]*([A-Za-z0-9-]+).*/\1/p' package.yaml | head -n 1)
+  [ -n "$name" ] || { echo "stack-ci: no stack.yaml here and no name in package.yaml" >&2; exit 1; }
+  target=("$name")
+fi
+
 case $2 in
   apt)
     sudo apt-get update
@@ -61,10 +72,10 @@ case $2 in
     sudo apt-get install -y ${PACKAGES:-}
     ;;
   dependencies)
-    stack "$nix" build "${install[@]}" --only-dependencies "${components[@]}" "${werror[@]}"
+    stack "$nix" build "${target[@]}" "${install[@]}" --only-dependencies "${components[@]}" "${werror[@]}"
     ;;
   package)
-    stack "$nix" build "${install[@]}" "${components[@]}" "${werror[@]}" --no-run-tests
+    stack "$nix" build "${target[@]}" "${install[@]}" "${components[@]}" "${werror[@]}" --no-run-tests
     ;;
   haddock)
     # The work folder may come from an older commit: its pages and its output are not those of this build.
@@ -72,20 +83,22 @@ case $2 in
     dist=$(stack "$nix" path --dist-dir)
     rm -rf "${dist:?}/doc/html" .stack-work/haddock-output.txt
     mkdir -p .stack-work
-    stack "$nix" build "${install[@]}" "${components[@]}" "${werror[@]}" --no-run-tests --haddock \
+    stack "$nix" build "${target[@]}" "${install[@]}" "${components[@]}" "${werror[@]}" --no-run-tests --haddock \
       --no-haddock-deps --force-dirty 2>&1 | tee .stack-work/haddock-output.txt
     ;;
   prune-work)
-    # .stack-work/install/PLATFORM/HASH/GHC: a new pin gives the package a new HASH, and the old ones would stay
+    # .stack-work/install/PLATFORM/HASH/GHC, next to stack.yaml: a new pin gives the package a new
+    # HASH, and the old ones would stay
     keep=$(stack "$nix" path --local-install-root)
     keep=$(dirname "$keep")
-    for old in .stack-work/install/*/*; do
+    installs=$(dirname "$(dirname "$keep")")
+    for old in "$installs"/*/*; do
       [ -d "$old" ] || continue
       [ "$(readlink -f "$old")" = "$(readlink -f "$keep")" ] && continue
       echo "stack-ci: deleting $old"
       rm -rf "$old"
     done
-    du -sh .stack-work/dist .stack-work/install 2> /dev/null || true
+    du -sh .stack-work/dist "$installs" 2> /dev/null || true
     ;;
   tests)
     # haskell-dev splits only an hspec suite named spec; a package with another
@@ -93,7 +106,7 @@ case $2 in
     if [ -x "$(stack "$nix" path --dist-dir)/build/spec/spec" ]; then
       python3 "$here/haskell-dev" test --stack --no-build --stack-option="$nix"
     else
-      stack "$nix" build "${install[@]}" "${components[@]}" "${werror[@]}"
+      stack "$nix" build "${target[@]}" "${install[@]}" "${components[@]}" "${werror[@]}"
     fi
     ;;
   *) usage ;;

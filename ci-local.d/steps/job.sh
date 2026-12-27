@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The steps of one job of the shared workflow haskell-stack.yml, run inside the
-# runner container by ci-local, from the root of the checkout. Read the workflow
+# runner container by ci-local, from the folder of the package in the checkout of
+# the workspace, two levels down. Read the workflow
 # next to it: each block here names the step it replays (the job of a package's
 # own workflow, "script", excepted).
 #
@@ -13,7 +14,9 @@ set -euo pipefail
 
 job=$1
 export PATH="$HOME/.local/bin:$PATH"
-tools=.jprupp-tools
+workspace=$(cd ../.. && pwd)
+tools=$workspace/.jprupp-tools
+export HASKELL_DEV_WORKSPACE=$workspace
 
 # Each step prints its start with the time of day, and the job ends with a
 # line of the seconds of each step, failed or not
@@ -105,7 +108,7 @@ job_os() {
   # shellcheck source=/dev/null
   . /etc/os-release
   echo "OS release $ID-$VERSION_ID"
-  # The cache is ~/.stack and .stack-work of an earlier run; the packages
+  # The cache is ~/.stack and the .stack-work folders of an earlier run; the packages
   # from git are dropped only when a pin changed since the last build
   step "Drop packages from git"
   "$tools/drop-git-deps" --if-changed stack --no-nix
