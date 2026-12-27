@@ -104,6 +104,12 @@ pass `--ghc-options=-Werror` to every call of the builder, so a warning in the
 package fails the build; `docs` is unchanged. A folder built without it is not
 compiled again when nothing changed: delete it once after switching on.
 
+With `line-length = 120` in haskell-dev.toml, `docs` and a `test` of every spec
+first fail on a line of 120 characters or more that the package has and the
+master of its origin has not, committed or not: see check-long-lines, beside
+this script. With `test-timing = true` they warn of an added sleep or clock read
+in a test: see check-test-timing.
+
 What sets a package apart is in haskell-dev.toml, at the root of its
 repository. The file is optional, and so is each of its settings: see
 `SETTINGS`.
@@ -193,6 +199,9 @@ NUMBER_SETTINGS = {
     # measure of its whole run tells. Never more than the processors of the
     # machine, so that one file serves a workstation and a small server.
     "test-jobs": "test_jobs",
+    # The length that every added line of code and documentation must stay
+    # under, in characters
+    "line-length": "line_length",
 }
 # The settings that are yes or no, a TOML boolean (true or false). One left out is false.
 BOOL_SETTINGS = {
@@ -201,6 +210,8 @@ BOOL_SETTINGS = {
     # package: `-Werror` stays out of package.yaml, since a newer GHC
     # warns about more and the published package must still build with it.
     "werror": "werror",
+    # Warn of a sleep or a clock read that a change adds to a test
+    "test-timing": "test_timing",
 }
 # The settings that are one of a few words, the first of them the default
 CHOICE_SETTINGS = {
@@ -242,6 +253,11 @@ def main():
     settings = read_settings()
     builder = builder_of(args.builder, settings.builder)
     check_project_file(builder)
+    if checks_added(args):
+        if settings.test_timing:
+            check_added("check-test-timing")
+        if settings.line_length:
+            check_added("check-long-lines", str(settings.line_length))
     if builder == "nix":
         sys.exit(main_nix(args, settings))
     if builder == "cabal":
@@ -263,6 +279,21 @@ def main():
             sys.exit(built)
     spec = test_binary(work_dir, args.stack_option)
     sys.exit(run_tests(args, settings, spec, os.path.join(work_dir, TIMES_NAME)))
+
+
+def checks_added(args):
+    """Whether the run is one of those that say that a change is ready: the documentation, or every test"""
+    return args.command == "docs" or (args.command == "test" and not args.names and not args.match)
+
+
+def check_added(script, *options):
+    """Run a script beside this one on what the package has and the master of its origin has not; stop if it fails"""
+    base = subprocess.run(["git", "merge-base", "HEAD", "origin/master"], capture_output=True, text=True)
+    if base.returncode != 0:
+        sys.exit("haskell-dev: no origin/master to compare with: git fetch origin")
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), script)
+    if subprocess.call([sys.executable, path, base.stdout.strip(), *options]) != 0:
+        sys.exit(f"haskell-dev: {script} failed: correct the lines above first")
 
 
 def run_tests(args, settings, spec, times_file):

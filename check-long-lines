@@ -3,9 +3,9 @@
 
     check-long-lines BASE [LIMIT [PATTERN ...]]
 
-The lines that the commit checked out adds to BASE, a commit, in the files
-that fit the patterns (git pathspecs, by default *.hs *.yaml *.md),
-must be shorter than LIMIT characters (120 by default). Only added lines
+The lines that the files checked out add to BASE, a commit, committed or not, in
+the files that git knows and that fit the patterns (git pathspecs, by default
+*.hs *.yaml *.md), must be shorter than LIMIT characters (120 by default). Only added lines
 count: a package with long lines from before can take the check, and lose
 those lines over time. A file that hpack writes from package.yaml is left
 out, since its lines come from package.yaml, which is checked. Two kinds of
@@ -53,9 +53,9 @@ def main():
 
 
 def added_lines(base, patterns):
-    """Each line that HEAD adds to the commit base, with its file and its number there"""
+    """Each line that the files checked out add to the commit base, with its file and its number there"""
     diff = subprocess.run(
-        ["git", "diff", "--no-color", "--no-ext-diff", "--find-renames", "--unified=0", base, "HEAD", "--", *patterns],
+        ["git", "diff", "--no-color", "--no-ext-diff", "--find-renames", "--unified=0", base, "--", *patterns],
         check=True,
         capture_output=True,
         text=True,
@@ -109,13 +109,12 @@ _json_lines = {}
 
 
 def in_json_block(path, number):
-    """Whether line number of a Markdown file, as HEAD has it, is in a fenced block of JSON"""
+    """Whether line number of a Markdown file, as it is checked out, is in a fenced block of JSON"""
     if not path.endswith(".md"):
         return False
     if path not in _json_lines:
-        text = subprocess.run(
-            ["git", "show", "HEAD:" + path], check=True, capture_output=True, text=True, errors="replace"
-        ).stdout
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
         inside, lines = False, set()
         for i, line in enumerate(text.splitlines(), 1):
             stripped = line.strip()

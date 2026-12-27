@@ -3,8 +3,8 @@
 
     check-test-timing BASE [PATTERN ...]
 
-The lines that the commit checked out adds to BASE, a commit, in the Haskell
-files of the tests (git pathspecs; by default every .hs file under a directory
+The lines that the files checked out add to BASE, a commit, committed or not, in
+the Haskell files of the tests (git pathspecs; by default every .hs file under a directory
 named test, tests, spec or test-suite) should not use a sleep or a clock:
 threadDelay, registerDelay, getCurrentTime, getMonotonicTime,
 getMonotonicTimeNSec, getPOSIXTime, getSystemTime or diffUTCTime.
@@ -80,9 +80,9 @@ def exempt(path):
 
 
 def added_lines(base, patterns):
-    """Each line that HEAD adds to the commit base, with its file and its number there"""
+    """Each line that the files checked out add to the commit base, with its file and its number there"""
     diff = subprocess.run(
-        ["git", "diff", "--no-color", "--no-ext-diff", "--find-renames", "--unified=0", base, "HEAD", "--", *patterns],
+        ["git", "diff", "--no-color", "--no-ext-diff", "--find-renames", "--unified=0", base, "--", *patterns],
         check=True,
         capture_output=True,
         text=True,

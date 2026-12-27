@@ -57,10 +57,10 @@ documentation, each much faster than the plain Stack command. Build in the Nix
 development shell (`builder = "nix"`, or `--nix`) and run one pass of
 `haskell-dev test` there. The suites of Stack, of plain Cabal and of `nix build`
 run only before a release. `haskell-dev` changes nothing in what is released:
-`stack build`, `stack test` and `stack bench` still build with optimisation,
-and CI builds with them. CI runs two parts of it: the tests of its own build,
-in several processes (`test --no-build`), and, for a package that sets
-`docs-check`, `docs --stack`.
+`stack build`, `stack test` and `stack bench` still build with optimisation.
+
+The packages have no CI on GitHub: a change is ready when `haskell-dev test` and
+`haskell-dev docs` pass on one's own computer.
 
 ```sh
 haskell-dev build                   # build the package and its tests
@@ -213,6 +213,12 @@ werror = true
   whole run with a few `--jobs` values and write down the best. It is never more
   than the processors, so that the same file serves a workstation and a small
   server; `--jobs` is taken as given.
+- **`line-length`**: the number of characters that every added line must stay
+  under, such as `120`; left out, there is no check. `haskell-dev docs`, and
+  `haskell-dev test` when it runs every spec, first fail on a longer line that
+  `origin/master` does not have ([`check-long-lines`](#check-long-lines)).
+- **`test-timing`**: `true` to be warned, in the same runs, of a sleep or a clock
+  read that the change adds to a test ([`check-test-timing`](#check-test-timing)).
 - **`werror`**: `true` or `false` (default `false`; a text such as `"true"` is
   refused). When on, `build` and `test` (`--release` too) add
   `--ghc-options=-Werror` to every build call of the run, with each builder, so
@@ -355,8 +361,9 @@ Formats every Haskell file that git tracks with
 
 ### `check-long-lines`
 
-Fails if the commit checked out adds a line that is too long, compared with a
-base commit: `check-long-lines origin/master`, or
+Fails if the files checked out add a line that is too long, committed or not,
+compared with a base commit. `haskell-dev` runs it for a package that sets
+`line-length`. By hand: `check-long-lines origin/master`, or
 `check-long-lines BASE 100 '*.hs'` for another limit and other files. The
 default limit is 120 characters, applied to `*.hs`, `*.yaml` and
 `*.md`. Only added lines count, so a package with long lines from before can
@@ -368,8 +375,9 @@ annotation on its file.
 
 ### `check-test-timing`
 
-Warns if the commit checked out adds a sleep or a clock read to a test, compared
-with a base commit: `check-test-timing origin/master`. It looks at the `.hs`
+Warns if the files checked out add a sleep or a clock read to a test, committed or
+not, compared with a base commit. `haskell-dev` runs it for a package that sets
+`test-timing`. By hand: `check-test-timing origin/master`. It looks at the `.hs`
 files under a directory named `test`, `tests`, `spec` or `test-suite` (other
 git pathspecs can follow the base) for `threadDelay`, `registerDelay`,
 `getCurrentTime`, `getMonotonicTime`, `getMonotonicTimeNSec`, `getPOSIXTime`,
@@ -560,8 +568,11 @@ and the machine approximate with a list of packages.
 
 ## Shared CI workflow
 
-`.github/workflows/haskell-stack.yml` is the CI of every package. A package
-calls it from its own `.github/workflows/ci.yml`:
+Our own packages do not use it: they are checked with `haskell-dev`, on one's own
+computer. `.github/workflows/haskell-stack.yml` stays for the packages of others
+that call it, with the scripts that serve it alone (`stack-ci`,
+`workspace-siblings`, `drop-git-deps`, `stack-deps-fingerprint`, `ci-local` and
+`prune-caches`). A package calls it from its own `.github/workflows/ci.yml`:
 
 ```yaml
 name: CI
@@ -660,6 +671,17 @@ new release of such an action.
 A change here reaches every package at its next run, since they call the
 workflow at `master`: run a package's CI by hand (`workflow_dispatch`) after
 changing it.
+
+## Tests
+
+The scripts are checked on one's own computer, before a push:
+
+```sh
+python3 -m unittest discover -s tests
+nix run nixpkgs#shellcheck -- haskell-release haskell-format check-stack-paths stack-ci workspace-siblings \
+  drop-git-deps stack-deps-fingerprint ci-local ci-local.d/steps/job.sh
+nix run nixpkgs#actionlint       # after a change of the shared workflow
+```
 
 ## License
 

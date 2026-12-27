@@ -8,6 +8,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -26,6 +27,62 @@ OWN = {"Haskoin.Store", "Haskoin.Store.Web", "Haskoin.Store.Common"}
 def missing(module, *names):
     """What Haddock prints about the links of a module that it could not resolve"""
     return ["Warning: %s: could not find link destinations for:" % module] + ["\t- " + name for name in names]
+
+
+class LineLength(unittest.TestCase):
+    LONG = "x = 1 -- " + "y" * 111
+
+    def run_in_package(self, test):
+        """Run a test in a package with a long line that its origin/master has, and a short one"""
+        before = os.getcwd()
+        with tempfile.TemporaryDirectory() as package:
+            os.chdir(package)
+            try:
+                self.git("init", "-q", "-b", "master")
+                self.write("Old.hs", self.LONG)
+                self.git("add", ".")
+                self.git("commit", "-q", "-m", "old")
+                self.git("update-ref", "refs/remotes/origin/master", "HEAD")
+                test()
+            finally:
+                os.chdir(before)
+
+    def git(self, *args):
+        author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", *author, *args], check=True)
+
+    def write(self, name, line):
+        with open(name, "w") as f:
+            f.write(line + "\n")
+
+    def refused(self):
+        with self.assertRaisesRegex(SystemExit, "check-long-lines failed"):
+            dev.check_added("check-long-lines", "120")
+
+    def test_a_long_line_of_master_passes_and_an_added_one_does_not_before_and_after_its_commit(self):
+        def test():
+            dev.check_added("check-long-lines", "120")
+            self.write("New.hs", self.LONG)
+            self.git("add", "-N", "New.hs")
+            self.refused()
+            self.git("add", ".")
+            self.git("commit", "-q", "-m", "new")
+            self.refused()
+            self.write("New.hs", self.LONG[:119])
+            dev.check_added("check-long-lines", "120")
+
+        self.run_in_package(test)
+
+    def test_the_runs_that_check_are_the_documentation_and_every_test(self):
+        for words, checks in (
+            (["docs"], True),
+            (["test"], True),
+            (["test", "Psbt"], False),
+            (["test", "--match", "/a/"], False),
+            (["build"], False),
+        ):
+            with mock.patch("sys.argv", ["haskell-dev", *words]):
+                self.assertIs(dev.checks_added(dev.arguments()), checks, words)
 
 
 class IsNameOf(unittest.TestCase):
