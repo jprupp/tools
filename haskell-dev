@@ -298,6 +298,9 @@ def check_added(script, *options):
 
 def run_tests(args, settings, spec, times_file):
     """Run the tests that the arguments ask for with this test binary, and give the exit code"""
+    # A check that passed ran every test: testbed fails one whose program it cannot get, in place of leaving it
+    # pending. An empty variable of the user's lets it be pending again.
+    os.environ.setdefault("TESTBED_NO_SKIP", "1")
     seed = args.seed if args.seed is not None else random.randrange(1, 2**31)
     if args.match:
         return run_in_one_process(spec, args.match, seed)

@@ -16,15 +16,15 @@
 # In order, stopping at the first failure:
 #
 #  1. checks: on branch master, nothing uncommitted (untracked files
-#     included), local master the same commit as master on origin, a
-#     CHANGELOG entry for the version, and no tag v<version> on another
-#     commit, here or on origin;
+#     included), local master the same commit as master on origin, that
+#     commit signed, a CHANGELOG entry for the version, and no tag
+#     v<version> on another commit or without a signature, here or on origin;
 #  2. builds the package and runs its tests;
 #  3. builds the source archive, which runs Cabal's check;
 #  4. builds the documentation archive for Hackage and repacks it without the
 #     documentation of the internal libraries (see below);
 #  5. runs the hooks of the repository in release.d/before-tag (see below);
-#  6. tags the commit v<version> and pushes the tag to origin;
+#  6. tags the commit v<version>, signed, and pushes the tag to origin;
 #  7. uploads the package to Hackage, then its documentation;
 #  8. runs the hooks of the repository in release.d/after-upload.
 #
@@ -36,6 +36,12 @@
 # refuses after the tag exists, costs a second run and nothing else. A tag
 # v<version> on another commit stops the release: that version was released
 # from other code, or the tag is a mistake to remove by hand.
+#
+# Nothing unsigned is released. The commit and the tag of an earlier run must
+# pass git verify-commit and git verify-tag, so the public key of whoever made
+# them must be here (for a commit made by a button of GitHub, the key at
+# https://github.com/web-flow.gpg). The new tag is signed as git is set to
+# sign (user.signingkey, gpg.format).
 #
 # --branch=NAME releases from that branch where the steps say master: a
 # branch that keeps an older line of versions alive, for a fix to a version
@@ -169,6 +175,8 @@ local_head=$(git rev-parse "$release_branch")
 remote_head=$(git rev-parse "origin/$release_branch")
 [ "$local_head" = "$remote_head" ] \
   || die "$release_branch is ${local_head:0:8} here and ${remote_head:0:8} on origin: pull or push first"
+git verify-commit "$local_head" 2> /dev/null \
+  || die "commit ${local_head:0:8} has no signature that checks here (see git verify-commit ${local_head:0:8})"
 # the version, its dots taken literally, in brackets or not, then the end of
 # the line or a space
 pattern="^## \\[?${version//./\\.}\\]?( |$)"
@@ -178,6 +186,8 @@ grep -qE "$pattern" CHANGELOG.md 2> /dev/null || check_failed "CHANGELOG.md has 
 tagged_here=false
 if here=$(git rev-parse -q --verify "refs/tags/$tag^{commit}"); then
   if [ "$here" = "$local_head" ]; then
+    git verify-tag "refs/tags/$tag" 2> /dev/null \
+      || check_failed "tag $tag is not signed, or its signature does not check here (git verify-tag $tag)"
     tagged_here=true
     echo "release: tag $tag is on this commit already: kept"
   else
@@ -190,6 +200,10 @@ tagged_origin=false
 there=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | sort -k2 | tail -n 1 | cut -f1)
 if [ -n "$there" ]; then
   if [ "$there" = "$local_head" ]; then
+    # The tag that users get, which need not be the one here.
+    git fetch -q --no-tags origin "refs/tags/$tag"
+    git verify-tag "$(git rev-parse FETCH_HEAD)" 2> /dev/null \
+      || check_failed "tag $tag on origin is not signed, or its signature does not check here"
     tagged_origin=true
     echo "release: tag $tag is on this commit on origin already: kept"
   else
@@ -368,7 +382,7 @@ else
 fi
 
 # 6. tag, unless an earlier run of this release made it
-$tagged_here || git tag -a "$tag" -m "$name $version"
+$tagged_here || git tag -s "$tag" -m "$name $version"
 $tagged_origin || git push origin "$tag"
 
 # 7. Hackage, unless an earlier run of this release uploaded the package and

@@ -189,6 +189,7 @@ class APackageOfAWorkspace(unittest.TestCase):
 def git(cwd, *args):
     """Run git, with an author, and with submodules by path allowed"""
     settings = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always"]
+    settings += ["-c", "commit.gpgsign=false"]
     done = subprocess.run(["git", *settings, *args], cwd=cwd, capture_output=True, text=True)
     if done.returncode != 0:
         raise AssertionError(done.stderr)

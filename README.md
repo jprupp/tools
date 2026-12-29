@@ -86,7 +86,9 @@ haskell-dev docs                    # build the documentation and check it
 - **`test`** runs the test binary as several processes at once, each on its
   share of the specs, and reports them as one run. It starts first the shares
   that took longest last time. Each process has a temporary folder of its own
-  (`TMPDIR`). `--seed` runs a failure again, `--jobs` sets how many processes
+  (`TMPDIR`). A test that cannot get the program it needs from
+  [testbed](https://github.com/jprupp/testbed) fails (`TESTBED_NO_SKIP=1`; set it
+  empty to let such tests be pending). `--seed` runs a failure again, `--jobs` sets how many processes
   run (without it: 8, or the package's `test-jobs`, never more than the
   processors), and `--match` runs the tests of a path in one process, with the
   usual output of hspec.
@@ -239,14 +241,15 @@ has worked:
 
 1. checks that the branch is `master`, that nothing is uncommitted (untracked
    files included), that `master` is the same commit here and on `origin`, that
-   `CHANGELOG.md` has an entry for the version, and that no tag `v<version>` is
-   on another commit, here or on `origin`;
+   this commit is signed, that `CHANGELOG.md` has an entry for the version, and
+   that no tag `v<version>` is on another commit or unsigned, here or on
+   `origin`;
 2. builds the package and runs its tests;
 3. builds the source archive, which runs Cabal's check;
 4. builds the documentation archive for Hackage, without the documentation of
    internal libraries;
 5. runs the repository's hooks of `release.d/before-tag`, if it has any;
-6. tags the commit `v<version>` and pushes the tag;
+6. tags the commit `v<version>`, signed, and pushes the tag;
 7. uploads the package to Hackage, then its documentation;
 8. runs the repository's hooks of `release.d/after-upload`.
 
@@ -258,6 +261,12 @@ checks the password at the upload, after the tag exists, so a wrong password
 costs a second run and nothing else. A tag `v<version>` on another commit stops
 the release: that version was released from other code, or the tag is a mistake
 to remove by hand.
+
+**Nothing unsigned is released.** Set git to sign (`user.signingkey`, and
+`gpg.format` for an SSH key). The commit, and a tag of an earlier run, must pass
+`git verify-commit` and `git verify-tag`, so the public key of whoever made them
+must be on this computer. For a commit that a button of GitHub made, that is the
+key at <https://github.com/web-flow.gpg>.
 
 **Options.**
 

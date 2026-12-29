@@ -48,7 +48,7 @@ class LineLength(unittest.TestCase):
                 os.chdir(before)
 
     def git(self, *args):
-        author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        author = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
         subprocess.run(["git", *author, *args], check=True)
 
     def write(self, name, line):

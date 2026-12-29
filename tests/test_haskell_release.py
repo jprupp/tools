@@ -9,6 +9,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "haskell-release")
@@ -64,10 +65,23 @@ class Release(unittest.TestCase):
             with open(path, "w") as f:
                 f.write(text)
             os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        # git without the settings of the machine: commits and tags are signed with a key of the test
+        patch = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+        patch.start()
+        self.addCleanup(patch.stop)
+        key = os.path.join(root, "signing-key")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        signers = os.path.join(root, "allowed-signers")
+        with open(key + ".pub") as public, open(signers, "w") as f:
+            f.write("tester@example.org " + public.read())
         git(root, "init", "-q", "--bare", "-b", "master", self.origin)
         git(root, "init", "-q", "-b", "master", self.repo)
         git(self.repo, "config", "user.name", "Tester")
         git(self.repo, "config", "user.email", "tester@example.org")
+        git(self.repo, "config", "gpg.format", "ssh")
+        git(self.repo, "config", "gpg.ssh.allowedSignersFile", signers)
+        git(self.repo, "config", "user.signingkey", key)
+        git(self.repo, "config", "commit.gpgsign", "true")
         git(self.repo, "remote", "add", "origin", self.origin)
         with open(os.path.join(self.repo, "package.yaml"), "w") as f:
             f.write("name: demo\nversion: 1.2.3\n")
@@ -121,7 +135,17 @@ class Release(unittest.TestCase):
         done = self.release()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.tag_on_origin(), git(self.repo, "rev-parse", "master"))
+        self.assertIn("-----BEGIN SSH SIGNATURE-----", git(self.origin, "cat-file", "tag", "v1.2.3"))
         self.assertEqual(self.logged(), ["upload as someone", "documentation"])
+
+    def test_an_unsigned_commit_stops_the_release_before_the_build(self):
+        git(self.repo, "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "unsigned")
+        git(self.repo, "push", "-q", "origin", "master")
+        done = self.release()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("has no signature that checks here", done.stderr)
+        self.assertEqual(git(self.repo, "tag", "-l"), "")
+        self.assertEqual(self.logged(), [])
 
     def test_a_branch_other_than_master_stops_the_release(self):
         git(self.repo, "checkout", "-q", "-b", "old-line")
@@ -170,17 +194,26 @@ class Release(unittest.TestCase):
         self.assertEqual(self.logged(), ["upload as someone", "upload as someone", "documentation"])
 
     def test_a_tag_on_this_commit_that_origin_lacks_is_pushed(self):
-        git(self.repo, "tag", "-a", "v1.2.3", "-m", "demo 1.2.3")
+        git(self.repo, "tag", "-s", "v1.2.3", "-m", "demo 1.2.3")
         done = self.release()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.tag_on_origin(), git(self.repo, "rev-parse", "master"))
 
-    def test_a_plain_tag_on_this_commit_is_kept(self):
+    def test_an_unsigned_tag_on_this_commit_stops_the_release(self):
         git(self.repo, "tag", "v1.2.3")
-        git(self.repo, "push", "-q", "origin", "v1.2.3")
         done = self.release()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.logged(), ["upload as someone", "documentation"])
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("tag v1.2.3 is not signed", done.stderr)
+        self.assertEqual(self.logged(), [])
+
+    def test_an_unsigned_tag_on_origin_alone_stops_the_release(self):
+        git(self.repo, "tag", "-a", "v1.2.3", "-m", "demo 1.2.3")
+        git(self.repo, "push", "-q", "origin", "v1.2.3")
+        git(self.repo, "tag", "-d", "v1.2.3")
+        done = self.release()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("tag v1.2.3 on origin is not signed", done.stderr)
+        self.assertEqual(self.logged(), [])
 
     def test_a_tag_on_another_commit_stops_the_release(self):
         git(self.repo, "tag", "-a", "v1.2.3", "-m", "demo 1.2.3")
