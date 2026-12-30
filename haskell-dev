@@ -296,16 +296,17 @@ def check_added(script, *options):
         sys.exit(f"haskell-dev: {script} failed: correct the lines above first")
 
 
-def run_tests(args, settings, spec, times_file):
+def run_tests(args, settings, spec, times_file, environment=None):
     """Run the tests that the arguments ask for with this test binary, and give the exit code"""
+    env = dict(os.environ if environment is None else environment)
     # A check that passed ran every test: testbed fails one whose program it cannot get, in place of leaving it
     # pending. An empty variable of the user's lets it be pending again.
-    os.environ.setdefault("TESTBED_NO_SKIP", "1")
+    env.setdefault("TESTBED_NO_SKIP", "1")
     seed = args.seed if args.seed is not None else random.randrange(1, 2**31)
     if args.match:
-        return run_in_one_process(spec, args.match, seed)
+        return run_in_one_process(spec, args.match, seed, env)
     jobs = jobs_of(args.jobs, settings.test_jobs, os.cpu_count() or 1)
-    return test(spec, settings.slow_specs, args.names, jobs, seed, times_file)
+    return test(spec, settings.slow_specs, args.names, jobs, seed, times_file, env)
 
 
 # The file that each builder needs, at the root of the repository or, for Stack and Nix, of its workspace
@@ -954,27 +955,27 @@ def test_binary(work_dir, options):
     return spec
 
 
-def run_in_one_process(spec, patterns, seed):
+def run_in_one_process(spec, patterns, seed, environment=None):
     """Run the tests of the paths given in one process, with its usual output"""
     matches = [word for pattern in patterns for word in ("--match", pattern)]
-    return subprocess.call([spec, "--seed", str(seed)] + matches)
+    return subprocess.call([spec, "--seed", str(seed)] + matches, env=environment)
 
 
-def test(spec, slow, names, jobs, seed, times_file):
+def test(spec, slow, names, jobs, seed, times_file, environment=None):
     """Run the specs of the modules the names pick, or every one, in several processes, and report as one run.
 
     The exit code is 0 when every test passed and every test of the
     listing ran.
     """
     # The test binary lists its tests without running them
-    listing = subprocess.run([spec, "--dry-run"], capture_output=True, text=True).stdout
+    listing = subprocess.run([spec, "--dry-run"], capture_output=True, text=True, env=environment).stdout
     shares = longest_first(shares_of(listing, names, slow), last_times(times_file))
     if not shares:
         print("No spec module has %s in its name" % " or ".join(names) if names else "The test binary has no test")
         return 1
     jobs = max(1, min(jobs, len(shares)))
     started = time.time()
-    runs = run_in_processes(spec, shares, jobs, seed)
+    runs = run_in_processes(spec, shares, jobs, seed, environment)
     remember_times(runs, times_file)
     return report(runs, sum(share.tests for share in shares), time.time() - started, jobs, seed)
 
@@ -1053,7 +1054,7 @@ def remember_times(runs, times_file):
         pass  # The order of the next run is a convenience only
 
 
-def run_in_processes(spec, shares, jobs, seed):
+def run_in_processes(spec, shares, jobs, seed, environment=None):
     """Run the shares in several processes at once, and give what became of each.
 
     Each process takes the next share when it is done with one, so the
@@ -1067,17 +1068,18 @@ def run_in_processes(spec, shares, jobs, seed):
     runs = []
     lock = threading.Lock()
     temporary = tempfile.mkdtemp(prefix="haskell-dev-")
+    base = os.environ if environment is None else environment
 
     def work(number):
         own = os.path.join(temporary, "process%d" % number)
         os.makedirs(own)
-        environment = dict(os.environ, TMPDIR=own)
+        worker_env = dict(base, TMPDIR=own)
         while True:
             try:
                 share = waiting.get_nowait()
             except queue.Empty:
                 return
-            run = run_share(spec, share, seed, environment)
+            run = run_share(spec, share, seed, worker_env)
             with lock:
                 runs.append(run)
                 if sys.stdout.isatty():
@@ -1272,6 +1274,25 @@ def cabal_flags(release, how=PLAIN_CABAL, werror=False):
     return flags + (WERROR_BUILD if werror else [])
 
 
+def shell_environment(run):
+    """The environment of a command run through `run` (as `nix develop ... --command`), or the current
+    environment when `run` is empty. An explicit TESTBED_NO_SKIP of the caller wins over the shell's."""
+    if not run:
+        return dict(os.environ)
+    found = subprocess.run(list(run) + ["env", "-0"], capture_output=True)
+    if found.returncode != 0:
+        problem = found.stderr.decode("utf-8", errors="replace").strip()
+        sys.exit(problem or "haskell-dev: could not read the Nix development shell environment")
+    env = {}
+    for entry in found.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
+        if "=" in entry:
+            name, value = entry.split("=", 1)
+            env[name] = value
+    if "TESTBED_NO_SKIP" in os.environ:
+        env["TESTBED_NO_SKIP"] = os.environ["TESTBED_NO_SKIP"]
+    return env
+
+
 def main_cabal(args, settings, how=PLAIN_CABAL):
     """Run a command with the Cabal builder, and give its exit code"""
     refuse_stack_only_options(args, "Cabal")
@@ -1291,7 +1312,7 @@ def main_cabal(args, settings, how=PLAIN_CABAL):
     if listed.returncode != 0 or not os.path.exists(spec):
         sys.exit("haskell-dev: no test binary from cabal: the tests must be one suite named %s" % TEST_SUITE)
     folder = how.release_folder if release else how.folder
-    return run_tests(args, settings, spec, os.path.join(folder, TIMES_NAME))
+    return run_tests(args, settings, spec, os.path.join(folder, TIMES_NAME), shell_environment(how.run))
 
 
 def docs_cabal(settings, how=PLAIN_CABAL):

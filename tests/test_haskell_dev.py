@@ -488,5 +488,38 @@ class TheColoursOfHspec(unittest.TestCase):
         self.assertEqual(found.groups(), ("1575", "2", "1"))
 
 
+class TheNixShellEnvironment(unittest.TestCase):
+    def test_plain_run_uses_current_environment(self):
+        with mock.patch.dict(os.environ, {"FROM_CALLER": "yes"}, clear=False):
+            with mock.patch.object(dev.subprocess, "run") as run:
+                env = dev.shell_environment(())
+        run.assert_not_called()
+        self.assertEqual(env["FROM_CALLER"], "yes")
+
+    def test_nix_run_reads_shell_environment_and_keeps_caller_testbed_no_skip(self):
+        raw = b"HASKOIN_TEST_STORE=/nix/store/x/bin/haskoin-store\0MULTI=a=b\nc\0TESTBED_NO_SKIP=1\0"
+        found = mock.Mock(returncode=0, stdout=raw, stderr=b"")
+        with mock.patch.dict(os.environ, {"TESTBED_NO_SKIP": ""}, clear=True):
+            with mock.patch.object(dev.subprocess, "run", return_value=found) as run:
+                env = dev.shell_environment(("nix", "develop", "f#s", "--command"))
+        run.assert_called_once_with(["nix", "develop", "f#s", "--command", "env", "-0"], capture_output=True)
+        self.assertEqual(env["HASKOIN_TEST_STORE"], "/nix/store/x/bin/haskoin-store")
+        self.assertEqual(env["MULTI"], "a=b\nc")
+        self.assertEqual(env["TESTBED_NO_SKIP"], "")
+
+    def test_run_in_processes_passes_shell_environment_with_per_worker_tmpdir(self):
+        seen = []
+
+        def fake_share(spec, share, seed, env):
+            seen.append(env)
+            return dev.Run(share, 0.1, 0, "1 example, 0 failures\n")
+
+        with mock.patch.object(dev, "run_share", side_effect=fake_share):
+            dev.run_in_processes("/bin/spec", [dev.Share("/A/", 1)], 1, 7, {"HASKOIN_TEST_STORE": "/nix/store/s"})
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["HASKOIN_TEST_STORE"], "/nix/store/s")
+        self.assertIn("haskell-dev-", seen[0]["TMPDIR"])
+
+
 if __name__ == "__main__":
     unittest.main()

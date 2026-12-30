@@ -124,7 +124,9 @@ than `stack`, `nix` or `cabal` is an error.
 
 **With Nix.** With `builder = "nix"`, or `--nix`, the Cabal commands run in the
 development shell of the package (`nix develop --command cabal ...`), in the
-folders `dist-haskell-dev-nix` (`-nix-release`, `-nix-docs`). Stack is
+folders `dist-haskell-dev-nix` (`-nix-release`, `-nix-docs`), and the tests run
+with that shell's environment (so variables and tools from `shellHook`, such as
+`HASKOIN_TEST_*`, apply to every test process). Stack is
 not used; `--stack` takes it back for one command. Cabal compiles only the
 modules that changed. The flake is the package's own, or else that of the
 workspace that has the package as a submodule; `HASKELL_DEV_WORKSPACE` names
