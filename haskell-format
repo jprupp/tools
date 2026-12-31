@@ -9,8 +9,8 @@
 # would miss a new one, and an untracked file is not yet part of the code.
 # Arguments go to ormolu, so `haskell-format --mode check` only checks.
 #
-# Ormolu reads the default extensions of a module from the .cabal file, which
-# git does not keep: hpack writes it from package.yaml first.
+# Ormolu reads the default extensions of a module from the .cabal file.
+# Refresh it from package.yaml with hpack first.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel 2> /dev/null) \

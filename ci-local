@@ -21,7 +21,7 @@
 #   --job JOB         os, lines, script or all (default all: lines and os)
 #   --script "CMD"    a command of the package to run from the root of its checkout,
 #                     repeatable: the steps of the job "script", for a job of the
-#                     package's own workflow, such as scripts/pod-test (each runs in
+#                     package's own workflow (each runs in
 #                     the machine of the os job; --vm for one that needs systemd)
 #   --tools SRC       checkout of jprupp/tools (default: its public URL)
 #   --workspace SRC   checkout of jprupp/haskoin (default: its public URL); what

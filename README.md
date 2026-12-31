@@ -9,11 +9,12 @@ Their readers are the maintainers of those packages. The daily tool is
 
 ## Install
 
-Clone the repository and put it on your `PATH`:
+The [Haskoin workspace](https://github.com/jprupp/haskoin/blob/master/DEVELOPMENT.md#4-the-projects-tools)
+includes these scripts in `repos/tools`. To install them separately, run
 
 ```sh
-git clone https://github.com/jprupp/tools.git ~/Source/tools
-export PATH="$HOME/Source/tools:$PATH"   # in ~/.bashrc
+git clone https://github.com/jprupp/tools.git
+export PATH="$PWD/tools:$PATH"
 ```
 
 What each script needs on the machine:
@@ -59,8 +60,7 @@ development shell (`builder = "nix"`, or `--nix`) and run one pass of
 run only before a release. `haskell-dev` changes nothing in what is released:
 `stack build`, `stack test` and `stack bench` still build with optimisation.
 
-The packages have no CI on GitHub: a change is ready when `haskell-dev test` and
-`haskell-dev docs` pass on one's own computer.
+Run `haskell-dev test` and `haskell-dev docs` locally before sending a change.
 
 ```sh
 haskell-dev build                   # build the package and its tests
@@ -516,32 +516,21 @@ own gets nothing.
 
 ### `ci-local`
 
-Runs the jobs of the [shared CI workflow](#shared-ci-workflow) on this machine,
-to see a branch pass or fail as CI would before any pull request exists (the
-workflow runs only on `master` and on pull requests):
+Run jobs from the [shared workflow](#shared-ci-workflow) locally. The Haskoin release checks
+use this command from `repos/haskoin-store` to test the committed package on Ubuntu.
 
 ```sh
-ci-local --apt "libsecp256k1-dev pkg-config" --bench --docs \
-  --line-length 120 --base origin/master ~/Source/haskoin-core
+ci-local --vm --job os --apt "libsecp256k1-dev pkg-config zlib1g-dev" --docs .
 ```
 
 The options repeat the workflow's inputs (`--apt`, `--bench`, `--werror`, `--docs`,
 `--line-length`, `--env`); `--job os` or `lines` runs one job, and `--commit`
 tests a commit other than `HEAD`. The package is built in a checkout of the
 workspace, as the workflow does; `--workspace` names another than the public
-one, to try a change of its `stack.yaml`. `ci-local --help` lists them all. A package's
-own workflow may call scripts of the package next to the shared one; `--job
-script` runs them in the same place, one step for each `--script`, from the
-root of the package, so that the logic stays in the package and is written
-once:
+one, to try a change of its `stack.yaml`. `ci-local --help` lists them all.
 
-```sh
-ci-local --vm --job script --script scripts/pod-test \
-  --script 'scripts/pod-test --system' ~/Source/haskoin-store
-```
-
-A script that needs systemd or `sudo`, as that one does, needs `--vm`: the
-container has neither systemd nor root's Podman.
+Use `--job script` with one `--script 'COMMAND'` per step to run package-specific commands
+from the repository root. Add `--vm` for commands that need systemd or `sudo`.
 
 `ci-local` prints `PASS` or `FAIL` for each job, with its log, and exits with 0
 only if every job passed. Each step in a log starts with the time of day, and a
@@ -579,11 +568,8 @@ and the machine approximate with a list of packages.
 
 ## Shared CI workflow
 
-Our own packages do not use it: they are checked with `haskell-dev`, on one's own
-computer. `.github/workflows/haskell-stack.yml` stays for the packages of others
-that call it, with the scripts that serve it alone (`stack-ci`,
-`workspace-siblings`, `drop-git-deps`, `stack-deps-fingerprint`, `ci-local` and
-`prune-caches`). A package calls it from its own `.github/workflows/ci.yml`:
+haskoin-indexer and haskoin-wallet call `.github/workflows/haskell-stack.yml`.
+The other Haskoin packages run checks locally. A package calls it from its own `.github/workflows/ci.yml`:
 
 ```yaml
 name: CI
