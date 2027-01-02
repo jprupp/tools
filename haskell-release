@@ -4,6 +4,7 @@
 # package.yaml.
 #
 #   haskell-release [--dry-run] [--again] [--branch=NAME] [--account=FILE]
+#                   [--sdist=FILE --docs=FILE]
 #
 # It expects the layout of the packages of jprupp on GitHub: one package at
 # the root of the repository, described by package.yaml (hpack), built with
@@ -51,6 +52,13 @@
 # the hooks of release.d/before-tag and no other. The checks of git (branch,
 # nothing uncommitted, in step with origin) stop it too; the checks of the
 # version only warn, so that it can be tried before the version is bumped.
+#
+# --sdist=FILE and --docs=FILE use pre-built source and documentation archives
+# (for instance, built in parallel on another machine) instead of running
+# stack build, stack sdist and stack haddock locally. Both flags must be given
+# together. The documentation archive is still stripped of internal libraries
+# and repacked as ustar, and the source archive is uploaded directly with curl
+# so no Haskell toolchain is needed on the signing host.
 #
 # Hooks. A release of a package may be more than Hackage: tests too long for
 # every commit, packages of other kinds to build, sign and publish. Such
@@ -128,14 +136,18 @@ dry_run=false
 again=false
 release_branch=master
 account_file=
+sdist_arg=
+docs_arg=
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
     --again) again=true ;;
     --branch=?*) release_branch=${arg#--branch=} ;;
     --account=?*) account_file=${arg#--account=} ;;
+    --sdist=?*) sdist_arg=${arg#--sdist=} ;;
+    --docs=?*) docs_arg=${arg#--docs=} ;;
     *)
-      echo "usage: $0 [--dry-run] [--again] [--branch=NAME] [--account=FILE]" >&2
+      echo "usage: $0 [--dry-run] [--again] [--branch=NAME] [--account=FILE] [--sdist=FILE --docs=FILE]" >&2
       exit 2
       ;;
   esac
@@ -145,6 +157,14 @@ die() {
   echo "release: $*" >&2
   exit 1
 }
+
+if [ -n "$sdist_arg" ] || [ -n "$docs_arg" ]; then
+  [ -n "$sdist_arg" ] && [ -n "$docs_arg" ] || die "--sdist and --docs must be given together"
+  [ -f "$sdist_arg" ] || die "no source archive at $sdist_arg"
+  [ -f "$docs_arg" ] || die "no documentation archive at $docs_arg"
+  sdist_arg=$(realpath "$sdist_arg")
+  docs_arg=$(realpath "$docs_arg")
+fi
 
 # a failed check: fatal, or a warning in a dry run
 check_failed() {
@@ -316,27 +336,35 @@ elif ! $dry_run && [ -z "${HACKAGE_KEY:-}" ]; then
   fi
 fi
 
-# 2. build and test: the package alone, where the stack.yaml has others too
-stack build "$name" --jobs "$jobs" --test --bench --no-run-benchmarks
-
-# 3. source archive
-dist=$(stack path --dist-dir)
-stack sdist .
-sdist="$dist/$name-$version.tar.gz"
-[ -f "$sdist" ] || die "no source archive at $sdist"
-
-# 4. documentation archive. The directory it is packed from is emptied
-# first: stack leaves in it the documentation of components that no longer
-# exist, and would pack it again.
 docs_name="$name-$version-docs"
-rm -rf "$dist/doc/html/$docs_name"
-stack haddock "$name" --jobs "$jobs" --no-haddock-deps --haddock-for-hackage
-built="$dist/$docs_name.tar.gz"
-[ -f "$built" ] || die "no documentation archive at $built"
+dist=
+if [ -n "$sdist_arg" ]; then
+  echo "release: using pre-built archives ($sdist_arg, $docs_arg)"
+  sdist=$sdist_arg
+  built=$docs_arg
+else
+  # 2. build and test: the package alone, where the stack.yaml has others too
+  stack build "$name" --jobs "$jobs" --test --bench --no-run-benchmarks
+
+  # 3. source archive
+  dist=$(stack path --dist-dir)
+  stack sdist .
+  sdist="$dist/$name-$version.tar.gz"
+  [ -f "$sdist" ] || die "no source archive at $sdist"
+
+  # 4. documentation archive. The directory it is packed from is emptied
+  # first: stack leaves in it the documentation of components that no longer
+  # exist, and would pack it again.
+  rm -rf "$dist/doc/html/$docs_name"
+  stack haddock "$name" --jobs "$jobs" --no-haddock-deps --haddock-for-hackage
+  built="$dist/$docs_name.tar.gz"
+  [ -f "$built" ] || die "no documentation archive at $built"
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tar -xzf "$built" -C "$work"
+[ -d "$work/$docs_name" ] || die "documentation archive $built has no $docs_name directory"
 # the directories of the internal libraries: those that hold a file with a
 # colon, right under the top directory of the archive
 find "$work/$docs_name" -mindepth 2 -maxdepth 2 -name '*:*' -printf '%h\n' \
@@ -365,8 +393,12 @@ if [ -n "$before_tag" ]; then
 fi
 
 if $dry_run; then
-  kept="$dist/$docs_name-hackage.tar.gz"
-  cp "$docs" "$kept"
+  if [ -n "$dist" ]; then
+    kept="$dist/$docs_name-hackage.tar.gz"
+    cp "$docs" "$kept"
+  else
+    kept=$docs_arg
+  fi
   echo "release: dry run done"
   echo "  package:       $sdist"
   echo "  documentation: $kept"
@@ -387,15 +419,6 @@ $tagged_origin || git push origin "$tag"
 
 # 7. Hackage, unless an earlier run of this release uploaded the package and
 # stopped at its documentation. Hackage answers 200 for a version it has.
-has_package=$(
-  curl -s -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' \
-    "https://hackage.haskell.org/package/$name-$version/$name.cabal"
-)
-if [ "$has_package" = 200 ]; then
-  echo "release: $name $version is on Hackage already: uploading its documentation only"
-else
-  stack upload .
-fi
 # The curl configuration, with the password, goes to curl's standard input.
 credentials() {
   python3 - <<'EOF'
@@ -412,6 +435,30 @@ quote = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
 print('user = "%s:%s"' % (quote(user), quote(password)))
 EOF
 }
+has_package=$(
+  curl -s -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' \
+    "https://hackage.haskell.org/package/$name-$version/$name.cabal"
+)
+if [ "$has_package" = 200 ]; then
+  echo "release: $name $version is on Hackage already: uploading its documentation only"
+elif [ -n "$sdist_arg" ]; then
+  upload_status=$(
+    credentials \
+      | curl -s -o "$work/upload-response" -w '%{http_code}' -K - -X POST \
+        -H 'Accept: text/plain' \
+        -F "package=@$sdist" \
+        "https://hackage.haskell.org/packages/"
+  )
+  case "$upload_status" in
+    200 | 201 | 303) ;;
+    *)
+      cat "$work/upload-response" >&2 || true
+      die "Hackage answered $upload_status to the package"
+      ;;
+  esac
+else
+  stack upload .
+fi
 status=$(
   credentials \
     | curl -s -o /dev/null -w '%{http_code}' -K - -X PUT \

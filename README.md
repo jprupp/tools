@@ -281,6 +281,12 @@ key at <https://github.com/web-flow.gpg>.
   version is bumped.
 - `--again` forgets which hooks ended well and runs every hook again.
 - `--account=FILE` names the Hackage account file (see below).
+- `--sdist=FILE` and `--docs=FILE` use pre-built source and documentation
+  archives instead of running `stack build`, `stack sdist` and `stack haddock`
+  locally. Both flags must be given together; the documentation archive is still
+  stripped of internal libraries and repacked as `ustar`, and the source archive
+  is uploaded directly with `curl` so no Haskell toolchain is needed on the
+  signing host.
 
 **Hooks.** A release may be more than Hackage: tests too long for every commit,
 packages of other kinds to build, sign and publish. That work belongs to the

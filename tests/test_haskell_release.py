@@ -39,6 +39,7 @@ CURL = """\
 #!/usr/bin/env bash
 set -eu
 case " $* " in
+  *" POST "*) cat > /dev/null; echo "post package" >> "$FAKE_LOG"; printf '%s' "${FAKE_POST_STATUS:-200}" ;;
   *" PUT "*) cat > /dev/null; echo "documentation" >> "$FAKE_LOG"; printf 200 ;;
   *) printf '%s' "${FAKE_HAS_PACKAGE:-404}" ;;
 esac
@@ -396,6 +397,59 @@ class Release(unittest.TestCase):
         self.assertIn("a hook left changes or untracked files", done.stderr)
         self.assertEqual(git(self.repo, "tag", "-l"), "")
         self.assertEqual(self.logged(), ["before-tag/10-tests"])
+
+    def _make_prebuilt(self, with_internal=False):
+        pre = os.path.join(self.tmp.name, "prebuilt")
+        os.makedirs(pre, exist_ok=True)
+        sdist = os.path.join(pre, "demo-1.2.3.tar.gz")
+        subprocess.run(["tar", "-czf", sdist, "-T", "/dev/null"], check=True)
+        docs_dir = os.path.join(pre, "demo-1.2.3-docs")
+        os.makedirs(docs_dir, exist_ok=True)
+        with open(os.path.join(docs_dir, "index.html"), "w") as f:
+            f.write("page\n")
+        if with_internal:
+            internal = os.path.join(docs_dir, "internal")
+            os.makedirs(internal, exist_ok=True)
+            with open(os.path.join(internal, "demo:internal.txt"), "w") as f:
+                f.write("drop me\n")
+        docs = os.path.join(pre, "demo-1.2.3-docs.tar.gz")
+        subprocess.run(["tar", "-czf", docs, "-C", pre, "demo-1.2.3-docs"], check=True)
+        return sdist, docs
+
+    def test_prebuilt_sdist_and_docs_skip_stack_and_upload_with_curl(self):
+        sdist, docs = self._make_prebuilt(with_internal=True)
+        # Replace fake stack with one that fails if ever invoked
+        with open(os.path.join(self.tmp.name, "bin", "stack"), "w") as f:
+            f.write("#!/usr/bin/env bash\necho 'stack should not run' >&2\nexit 99\n")
+        self.hook("before-tag", "10-check", 'echo "sdist=$RELEASE_SDIST" >> "$FAKE_LOG"')
+        self.commit("prebuilt")
+        done = self.release(f"--sdist={sdist}", f"--docs={docs}")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("leaving out the documentation of internal", done.stdout)
+        self.assertEqual(self.tag_on_origin(), git(self.repo, "rev-parse", "master"))
+        self.assertEqual(
+            self.logged(),
+            ["before-tag/10-check", f"sdist={os.path.realpath(sdist)}", "post package", "documentation"],
+        )
+
+    def test_prebuilt_requires_both_sdist_and_docs(self):
+        sdist, docs = self._make_prebuilt()
+        r1 = self.release(f"--sdist={sdist}")
+        self.assertNotEqual(r1.returncode, 0)
+        self.assertIn("--sdist and --docs must be given together", r1.stderr)
+        r2 = self.release(f"--docs={docs}")
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("--sdist and --docs must be given together", r2.stderr)
+
+    def test_prebuilt_dry_run_skips_stack_and_publishes_nothing(self):
+        sdist, docs = self._make_prebuilt()
+        with open(os.path.join(self.tmp.name, "bin", "stack"), "w") as f:
+            f.write("#!/usr/bin/env bash\necho 'stack should not run' >&2\nexit 99\n")
+        done = self.release("--dry-run", f"--sdist={sdist}", f"--docs={docs}")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("dry run done", done.stdout)
+        self.assertEqual(git(self.repo, "tag", "-l"), "")
+        self.assertEqual(self.logged(), [])
 
 
 if __name__ == "__main__":
