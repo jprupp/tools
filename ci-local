@@ -105,7 +105,7 @@ done
 [ -n "${source:-}" ] || die "no SOURCE given (see --help)"
 case $job in os|lines|script|all) ;; *) die "unknown job $job" ;; esac
 [ "$job" != script ] || [ -n "$scripts" ] || die "the job script needs at least one --script"
-case $source in /*|./*|../*) source=$(readlink -f "$source") ;; esac
+case $source in .|..|/*|./*|../*) source=$(readlink -f "$source") ;; esac
 
 name=$(basename "${source%.git}")
 mkdir -p "$home/logs" "$home/cache" "$home/work"
@@ -114,9 +114,20 @@ mkdir -p "$home/logs" "$home/cache" "$home/work"
 exec 9> "$home/lock"
 flock 9
 
-# The image of the runner: built once, rebuilt when the Containerfile changes
+# The image of the runner: built once per Containerfile checksum
+runner_image=""
+cgroup_arg=()
+[ -z "${HASKOIN_CGROUP_SLICE:-}" ] || cgroup_arg=(--cgroup-parent="$HASKOIN_CGROUP_SLICE")
 if [ "$vm" = false ]; then
-  podman build -q -t ci-local-runner -f "$files/Containerfile" "$files" > /dev/null || die "image build failed"
+  runner_image=ci-local-runner:$(sha256sum "$files/Containerfile" | cut -c1-12)
+  if ! podman image exists "$runner_image"; then
+    mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
+    (
+      flock 8
+      podman image exists "$runner_image" ||
+        podman build -q "${cgroup_arg[@]}" -t "$runner_image" -f "$files/Containerfile" "$files" > /dev/null
+    ) 8> "${XDG_CACHE_HOME:-$HOME/.cache}/ci-local-image.lock" || die "image build failed"
+  fi
 fi
 
 # The newest commit of the default branch of a repository, or a given one, in
@@ -208,14 +219,19 @@ free_port() {
 
 # Boot the machine of a kind; sets vm_port and vm_pid
 boot_vm() {
-  local kind=$1
-  vm_port=$(free_port)
-  qemu-system-x86_64 -enable-kvm -cpu host -smp "$vm_cpus" -m "$vm_memory" \
-    -drive "file=$vmdir/$kind.qcow2,if=virtio" \
-    -drive "file=$vmdir/seed-$kind.iso,if=virtio,media=cdrom,readonly=on" \
-    -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$vm_port-:22" -device virtio-net-pci,netdev=n0 \
-    -display none -serial "file:$vmdir/$kind.console" \
-    -daemonize -pidfile "$vmdir/$kind.pid" || return 1
+  local kind=$1 attempt
+  for attempt in 1 2 3 4 5; do
+    vm_port=$(free_port)
+    if qemu-system-x86_64 -enable-kvm -cpu host -smp "$vm_cpus" -m "$vm_memory" \
+      -drive "file=$vmdir/$kind.qcow2,if=virtio" \
+      -drive "file=$vmdir/seed-$kind.iso,if=virtio,media=cdrom,readonly=on" \
+      -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$vm_port-:22" -device virtio-net-pci,netdev=n0 \
+      -display none -serial "file:$vmdir/$kind.console" \
+      -daemonize -pidfile "$vmdir/$kind.pid"; then
+      break
+    fi
+    [ "$attempt" -lt 5 ] || return 1
+  done
   vm_pid=$(cat "$vmdir/$kind.pid")
   for _ in $(seq 1 120); do
     ssh "${ssh_opts[@]}" -p "$vm_port" runner@127.0.0.1 true 2> /dev/null && return 0
@@ -295,7 +311,7 @@ run_job() {
   local stamp log dir rev status start
   stamp=$(date +%Y%m%d-%H%M%S)
   dir=$home/work/$name/$j/workspace
-  log=$home/logs/$name-$j-$stamp.log
+  log=$home/logs/$name-$j-$stamp-$$.log
   start=$(date +%s)
   (
     echo "ci-local: job $j of $source at ${commit:-HEAD}, $(date -Is)"
@@ -313,7 +329,7 @@ run_job() {
     # Podman inside needs /dev/fuse, /dev/net/tun, SYS_ADMIN and an unmasked /proc;
     # keep-id gives the container user the uid of the host user, so the mounted
     # folders belong to both. The sub-ids of the inner Podman fit the mapping.
-    podman run --rm --name "ci-local-$name-$j" \
+    podman run --rm --name "ci-local-$name-$j-$$" "${cgroup_arg[@]}" \
       --memory "$memory" --memory-swap "$memory" \
       --userns=keep-id:uid=1000,gid=1000 \
       --device /dev/fuse --device /dev/net/tun \
@@ -325,7 +341,7 @@ run_job() {
       -e PACKAGES="$apt" -e BENCH="$bench" -e WERROR="$werror" -e DOCS="$docs" -e LIMIT="$limit" \
       -e BASE="$lines_base" -e EXTRA_ENV="$extra_env" -e SCRIPTS="$scripts" \
       -e GITHUB_ACTIONS=true -e CI=true \
-      ci-local-runner /steps/job.sh "$j"
+      "$runner_image" /steps/job.sh "$j"
   ) 2>&1 | keep_log "$log" "$j"
   status=${PIPESTATUS[0]}
   local secs=$(( $(date +%s) - start ))
